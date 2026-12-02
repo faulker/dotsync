@@ -1,0 +1,356 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump type"
+        required: true
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+
+jobs:
+  # Figure the release tag only. Do not commit or tag yet: a failed build
+  # must leave main untouched. The build job stamps this version into the
+  # manifests so the CLI and the app still embed the right version.
+  resolve-version:
+    name: Resolve Version
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    outputs:
+      new_tag: ${{ steps.bump.outputs.new_tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Calculate next version
+        id: bump
+        env:
+          BUMP_TYPE: ${{ github.event.inputs.bump }}
+        run: |
+          LATEST_TAG=$(git tag -l 'v*' --sort=-v:refname | head -n1)
+          if [ -z "$LATEST_TAG" ]; then
+            LATEST_TAG="v0.0.0"
+          fi
+
+          VERSION="${LATEST_TAG#v}"
+          # Strip any pre-release or build metadata (e.g. 1.2.3-alpha.1+build)
+          VERSION="${VERSION%%-*}"
+          VERSION="${VERSION%%+*}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
+          MAJOR="${MAJOR:-0}"; MINOR="${MINOR:-0}"; PATCH="${PATCH:-0}"
+
+          case "$BUMP_TYPE" in
+            major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
+            minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
+            patch) PATCH=$((PATCH + 1)) ;;
+          esac
+
+          NEW_TAG="v${MAJOR}.${MINOR}.${PATCH}"
+          if git rev-parse "$NEW_TAG" >/dev/null 2>&1; then
+            echo "Tag $NEW_TAG already exists; refuse to reuse it"
+            exit 1
+          fi
+          echo "new_tag=$NEW_TAG" >> "$GITHUB_OUTPUT"
+          echo "Bumping $LATEST_TAG -> $NEW_TAG ($BUMP_TYPE)"
+
+  # macOS only: dotsync-core links security-framework unconditionally, so
+  # neither the CLI nor the core builds on Linux.
+  build:
+    name: Build macOS
+    runs-on: macos-latest
+    needs: [resolve-version]
+    if: always() && (needs.resolve-version.result == 'success' || needs.resolve-version.result == 'skipped')
+    env:
+      RELEASE_TAG: ${{ needs.resolve-version.outputs.new_tag || github.ref_name }}
+      CLI_TARGET: aarch64-apple-darwin
+      # Only "is it configured" flags live at job level, so the signing steps
+      # can test them in `if:`. The secrets themselves are set on just the
+      # steps that use them, so cargo/xcodebuild (and dependency build
+      # scripts) never see them. Unset secrets ship ad-hoc signed builds.
+      HAS_APPLE_SIGNING: ${{ secrets.APPLE_CERTIFICATE_P12 != '' }}
+      HAS_APPLE_NOTARY: ${{ secrets.APPLE_NOTARY_KEY != '' }}
+    steps:
+      # Checkout the triggering commit, not RELEASE_TAG: on workflow_dispatch the
+      # tag is only created after a successful build. Version is stamped below.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # Both Apple targets installed, so macos/build-rust.sh links a universal
+      # libdotsync_core.a and the app runs on Intel Macs too.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache cargo registry and build output
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: macos
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      # Stamp the release version before building so CARGO_PKG_VERSION and
+      # the app's CFBundleShortVersionString match the tag. Do not commit
+      # here: the release job persists the bump only after the build passes.
+      # Portable in-place sed (BSD sed here, GNU sed in the release job).
+      - name: Set version in manifests
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "$RELEASE_TAG" ]; then
+            echo "RELEASE_TAG must look like vX.Y.Z, got: ${RELEASE_TAG:-<empty>}"
+            exit 1
+          fi
+          ./scripts/stamp-version.sh "$VERSION"
+
+      - name: Run Rust tests
+        run: |
+          set -euo pipefail
+          cargo test --workspace
+          ./scripts/stamp-version_test.sh
+
+      - name: Build CLI
+        run: cargo build --release -p dotsync-cli --target "$CLI_TARGET"
+
+      # Builds the Rust static lib, regenerates the Xcode project and builds
+      # the app ad-hoc signed. Developer ID signing replaces that below.
+      - name: Build app
+        run: ./macos/build.sh Release
+
+      - name: Run app tests
+        working-directory: macos
+        run: |
+          xcodebuild -project Dotsync.xcodeproj -scheme Dotsync \
+            -derivedDataPath build test CODE_SIGN_IDENTITY="-"
+
+      - name: Locate build output
+        run: |
+          echo "CLI_BIN=target/${CLI_TARGET}/release/dotsync" >> "$GITHUB_ENV"
+          echo "APP=macos/build/Release/Dotsync.app" >> "$GITHUB_ENV"
+
+      # Catch a silent stamp failure before signing and packaging.
+      - name: Verify embedded versions
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          REPORTED="$("$CLI_BIN" --version)"
+          echo "CLI reports: ${REPORTED}"
+          if [ "$REPORTED" != "dotsync ${VERSION}" ]; then
+            echo "CLI version mismatch: expected 'dotsync ${VERSION}', got '${REPORTED}'"
+            exit 1
+          fi
+          APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+          echo "App reports: ${APP_VERSION}"
+          if [ "$APP_VERSION" != "$VERSION" ]; then
+            echo "App version mismatch: expected '${VERSION}', got '${APP_VERSION}'"
+            exit 1
+          fi
+
+      # Signing happens between build and packaging, so the archives (and the
+      # checksums computed from them in the release job) cover signed code.
+      - name: Import Apple signing certificate
+        if: env.HAS_APPLE_SIGNING == 'true'
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          # A throwaway keychain, unlocked for this job only, keeps the key out of
+          # the runner's login keychain and makes cleanup a single delete.
+          KEYCHAIN="$RUNNER_TEMP/codesign.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          echo "KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+
+          CERT="$RUNNER_TEMP/certificate.p12"
+          printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$CERT"
+          security import "$CERT" \
+            -k "$KEYCHAIN" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign \
+            -f pkcs12
+          rm -f "$CERT"
+          # Let codesign use the key without an interactive prompt.
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          # Put it at the front of the search list, keeping the existing entries,
+          # so certificate chains still resolve for anything else in the job.
+          EXISTING=()
+          while IFS= read -r line; do
+            entry="$(printf '%s' "$line" | tr -d '"' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            [ -n "$entry" ] && EXISTING+=("$entry")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN" "${EXISTING[@]}"
+          security find-identity -v -p codesigning "$KEYCHAIN"
+
+      # Hardened runtime and a secure timestamp are both required for
+      # notarization. The app has no nested code (the core is a static lib),
+      # so signing the bundle itself is enough.
+      - name: Sign CLI and app
+        if: env.HAS_APPLE_SIGNING == 'true'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          for TARGET in "$CLI_BIN" "$APP"; do
+            codesign --force \
+              --sign "$APPLE_SIGNING_IDENTITY" \
+              --keychain "$KEYCHAIN" \
+              --options runtime \
+              --timestamp \
+              "$TARGET"
+            codesign --verify --strict --verbose=2 "$TARGET"
+          done
+
+      # notarytool only takes zip/pkg/dmg, so each item is zipped just for
+      # submission. The app gets its ticket stapled so it opens offline; a
+      # bare executable can't be stapled, so Gatekeeper looks the CLI's ticket
+      # up online by the signature's hash.
+      - name: Notarize CLI and app
+        if: env.HAS_APPLE_SIGNING == 'true' && env.HAS_APPLE_NOTARY == 'true'
+        env:
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          KEY="$RUNNER_TEMP/notary.p8"
+          printf '%s' "$APPLE_NOTARY_KEY" | base64 --decode > "$KEY"
+          notarize() {
+            xcrun notarytool submit "$1" \
+              --key "$KEY" \
+              --key-id "$APPLE_NOTARY_KEY_ID" \
+              --issuer "$APPLE_NOTARY_ISSUER_ID" \
+              --wait \
+              --timeout 30m
+          }
+          CLI_ZIP="$RUNNER_TEMP/dotsync-notarize.zip"
+          ditto -c -k "$CLI_BIN" "$CLI_ZIP"
+          notarize "$CLI_ZIP"
+
+          APP_ZIP="$RUNNER_TEMP/Dotsync-notarize.zip"
+          ditto -c -k --keepParent "$APP" "$APP_ZIP"
+          notarize "$APP_ZIP"
+          xcrun stapler staple "$APP"
+          xcrun stapler validate "$APP"
+          rm -f "$KEY" "$CLI_ZIP" "$APP_ZIP"
+
+      - name: Report signing status
+        run: |
+          if [ "$HAS_APPLE_SIGNING" = "true" ]; then
+            codesign --display --verbose=2 "$CLI_BIN" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+            codesign --display --verbose=2 "$APP" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "APPLE_CERTIFICATE_P12 is not set: the CLI and app are ad-hoc signed only." \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # ditto (not zip) keeps the app's symlinks, extended attributes and the
+      # stapled ticket intact.
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          tar -czf "dist/dotsync-${RELEASE_TAG}-${CLI_TARGET}.tar.gz" \
+            -C "$(dirname "$CLI_BIN")" dotsync
+          ditto -c -k --keepParent "$APP" "dist/Dotsync-${RELEASE_TAG}-macos.zip"
+          ls -l dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dotsync-macos
+          path: dist/*
+
+      # Runs even when an earlier step failed, so a signing key never outlives
+      # the job that used it.
+      - name: Remove signing keychain
+        if: always() && env.HAS_APPLE_SIGNING == 'true'
+        run: security delete-keychain "$KEYCHAIN" || true
+
+  release:
+    name: Create Release
+    runs-on: ubuntu-latest
+    needs: [resolve-version, build]
+    if: always() && needs.build.result == 'success'
+    env:
+      RELEASE_TAG: ${{ needs.resolve-version.outputs.new_tag || github.ref_name }}
+    steps:
+      # On workflow_dispatch only: persist the version that the build already
+      # embedded, then tag that commit. Tag-push releases skip this; the tag
+      # already points at the intended commit.
+      - name: Checkout release commit
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          token: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Install Rust toolchain
+        if: github.event_name == 'workflow_dispatch'
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Commit version bump and push tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          NEW_TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+          VERSION="${NEW_TAG#v}"
+          # Same script as the build job, so the two sites cannot drift apart.
+          ./scripts/stamp-version.sh "$VERSION"
+          # Only refresh the workspace crates' entries; leave dependency pins alone.
+          cargo update --workspace
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add cli/Cargo.toml core/Cargo.toml Cargo.lock \
+            macos/project.yml macos/Dotsync.xcodeproj/project.pbxproj
+          if git diff --staged --quiet; then
+            echo "Manifests already at ${VERSION}; tagging current commit"
+          else
+            git commit -m "chore: bump version to ${VERSION}"
+          fi
+          # Fast-forward only: if main moved during the build, fail rather than
+          # force-push or release from a divergent history.
+          git push origin HEAD:main
+          if git rev-parse "$NEW_TAG" >/dev/null 2>&1; then
+            echo "Tag $NEW_TAG already exists, refusing to move it"
+            exit 1
+          fi
+          git tag "$NEW_TAG"
+          git push origin "$NEW_TAG"
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          cd artifacts
+          shasum -a 256 -- * > checksums-sha256.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          generate_release_notes: true
+          files: |
+            artifacts/*

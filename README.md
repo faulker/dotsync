@@ -55,6 +55,16 @@ xcodebuild -project Dotsync.xcodeproj -scheme Dotsync -derivedDataPath build tes
 
 An S3 integration test runs only when `DOTSYNC_TEST_S3_*` environment variables are set. Without them it is skipped.
 
+## Release
+
+`.github/workflows/release.yml` builds on macOS only (the core links `security-framework`). It ships the CLI as `dotsync-vX.Y.Z-aarch64-apple-darwin.tar.gz`, the app as `Dotsync-vX.Y.Z-macos.zip` (universal), and a `checksums-sha256.txt` file.
+
+You can start a release in two ways. Run the workflow from the Actions tab and pick patch, minor or major. It builds first, then commits the version bump to `main` and pushes the tag. Or push a `vX.Y.Z` tag yourself.
+
+`scripts/stamp-version.sh X.Y.Z` writes the version into both crates, `macos/project.yml` and the Xcode project. `scripts/stamp-version_test.sh` tests it.
+
+Signing is optional. Without secrets, builds are ad-hoc signed. Set `APPLE_CERTIFICATE_P12` (base64), `APPLE_CERTIFICATE_PASSWORD` and `APPLE_SIGNING_IDENTITY` for Developer ID signing. Add `APPLE_NOTARY_KEY` (base64 .p8), `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER_ID` to notarize as well (the app also gets a stapled ticket). If `main` is protected, set `RELEASE_PAT` so the bump commit can be pushed.
+
 ## Config
 
 `config.toml` holds non-secret settings. A missing `machine_name` is an error. Sync intervals default to a 300 second poll and a 10 second debounce. The app's Schedule settings show the poll in minutes and store it as seconds.
