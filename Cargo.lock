@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "dotsync-cli"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "clap",
  "dotsync-core",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "dotsync-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "notify",
  "rusqlite",
