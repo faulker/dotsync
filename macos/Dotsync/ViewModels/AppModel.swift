@@ -10,6 +10,8 @@ enum ToolAction: String, CaseIterable, Identifiable {
     case useSynced
     /// The template is new or changed on this Mac and must be approved first.
     case review
+    /// Turn on a tool synced from another Mac: review if needed, install, link.
+    case setup
 
     var id: String { rawValue }
 
@@ -20,6 +22,7 @@ enum ToolAction: String, CaseIterable, Identifiable {
         case .adopt: return "Adopt"
         case .useSynced: return "Use synced"
         case .review: return "Review"
+        case .setup: return "Set up"
         }
     }
 
@@ -30,6 +33,7 @@ enum ToolAction: String, CaseIterable, Identifiable {
         case .adopt: return "Move this Mac's current config into dotsync so it syncs to your other Macs"
         case .useSynced: return "Replace this Mac's config with the synced copy (the old one is backed up)"
         case .review: return "This template is new or was changed on another Mac. Check what it runs before dotsync uses it"
+        case .setup: return "Install this tool on this Mac and use your synced config"
         }
     }
 }
@@ -65,6 +69,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var templatesDir: String = ""
     /// Tool whose template review the Settings window should open next.
     @Published private(set) var reviewRequest: String?
+    /// A setup waiting on the user: this Mac's config differs from the synced one.
+    @Published private(set) var setupChoice: SetupPlan?
+    /// Tool whose setup continues once its review is approved.
+    private(set) var pendingSetup: String?
+    /// Last sync time seen from the engine, to refresh after a pass.
+    private var lastSeenSync: Int64?
 
     let client: CoreClient
     private let login: LoginItemControlling
@@ -82,7 +92,9 @@ final class AppModel: ObservableObject {
         let client = self.client
         let result = await Task.detached { () -> Result<(EngineStatus, [ToolInfo], [Conflict], [TargetInfo]), Error> in
             Result {
-                (try client.status(), try client.tools(), try client.conflicts(), try client.targets())
+                // Picks up templates a sync pulled from another Mac.
+                _ = try client.reloadTemplates()
+                return (try client.status(), try client.tools(), try client.conflicts(), try client.targets())
             }
         }.value
         switch result {
@@ -147,6 +159,8 @@ final class AppModel: ObservableObject {
     /// - conflict: real files sit where the synced copy belongs; either side can win.
     /// - missing_live, wrong_target, stale: the synced copy is not in place yet.
     func actions(for tool: ToolInfo) -> [ToolAction] {
+        // A tool that is off (for example, synced from another Mac) is set up as a whole.
+        guard tool.enabled else { return [.setup] }
         // Nothing runs for an unapproved template, so review is the only choice.
         guard tool.approved else { return [.review] }
         var actions: [ToolAction] = []
@@ -164,6 +178,49 @@ final class AppModel: ObservableObject {
         case .adopt: await adoptTool(tool)
         case .useSynced: await linkTool(tool)
         case .review: requestReview(tool)
+        case .setup: await setupTool(tool)
+        }
+    }
+
+    /// Sets up a tool that is off. An unapproved template goes to review first
+    /// and setup continues after approval. If this Mac already has its own
+    /// config that differs from the synced one, `setupChoice` asks which to keep.
+    func setupTool(_ name: String) async {
+        guard let tool = tools.first(where: { $0.name == name }) else { return }
+        guard tool.approved else {
+            pendingSetup = name
+            requestReview(name)
+            return
+        }
+        let client = self.client
+        let result = await Task.detached { Result { try client.setupPlan(name: name) } }.value
+        switch result {
+        case .success(let plan) where !plan.choices.isEmpty:
+            setupChoice = plan
+        case .success:
+            await finishSetup(name, keepLocal: false)
+        case .failure(let error):
+            lastError = Self.describe(error)
+        }
+    }
+
+    /// Drops a setup that was waiting on a review the user closed.
+    func cancelPendingSetup() {
+        pendingSetup = nil
+    }
+
+    /// Answers the pending setup question (nil cancels it).
+    func resolveSetupChoice(keepLocal: Bool?) async {
+        guard let plan = setupChoice else { return }
+        setupChoice = nil
+        guard let keepLocal else { return }
+        await finishSetup(plan.tool, keepLocal: keepLocal)
+    }
+
+    /// Runs the core setup (enable, install, link) and refreshes.
+    private func finishSetup(_ name: String, keepLocal: Bool) async {
+        await runTool(name, action: "Setting up") { client in
+            try Self.throwOnFailedRows(client.setupTool(name: name, keepLocal: keepLocal))
         }
     }
 
@@ -195,6 +252,10 @@ final class AppModel: ObservableObject {
         let hash = review.hash
         guard await perform({ try client.approveTemplate(name: name, hash: hash) }) else { return false }
         await refresh()
+        if pendingSetup == name {
+            pendingSetup = nil
+            await setupTool(name)
+        }
         return true
     }
 
@@ -401,7 +462,13 @@ final class AppModel: ObservableObject {
     func startWatching() {
         let bridge = ObserverBridge(
             onStatus: { [weak self] status in
-                self?.status = status
+                guard let self else { return }
+                self.status = status
+                // A finished pass may have pulled new templates or configs.
+                if status.lastSyncUnix != self.lastSeenSync {
+                    self.lastSeenSync = status.lastSyncUnix
+                    Task { await self.refresh() }
+                }
             },
             onLog: { [weak self] event in
                 self?.appendLog(event)

@@ -489,6 +489,8 @@ mod tests {
         let text = format!("name = \"{name}\"\n[install]\nmethod = \"none\"\n[[config]]\nlive = \"{live}\"\nstore = \"{name}\"\n");
         std::fs::write(Path::new(&ds.templates_dir()).join(format!("{name}.toml")), text).unwrap();
         ds.reload_templates().unwrap();
+        // A dropped-in template starts off; enable it unless it would clash.
+        let _ = ds.set_tool_enabled(name.into(), true);
     }
 
     /// Previews `d`, writes the text to a fresh folder, and checks
@@ -637,14 +639,7 @@ mod tests {
 
     #[test]
     fn save_does_not_disable_other_tools() {
-        // Empty enabled list (all enabled): stays all enabled.
-        let (_root, ds) = open();
-        drop_template(&ds, "x", "~/x");
-        drop_template(&ds, "y", "~/y");
-        ds.save_template(draft("a", DraftInstall::None, None)).unwrap();
-        assert!(ds.tools().unwrap().iter().all(|t| t.enabled));
-
-        // Explicit list: others keep their state, new tool is added.
+        // Others keep their state, new tool is added.
         let (_root, ds) = open();
         drop_template(&ds, "x", "~/x");
         drop_template(&ds, "y", "~/y");

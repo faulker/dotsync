@@ -74,6 +74,12 @@ protocol CoreClient: AnyObject, Sendable {
     func templateReview(name: String) throws -> TemplateReview
     /// Approves a reviewed template on this Mac; `hash` must match the review.
     func approveTemplate(name: String, hash: String) throws
+    /// Re-reads templates (no-op when unchanged). Returns names of newly arrived tools.
+    func reloadTemplates() throws -> [String]
+    /// What setting up a tool needs decided (local configs that differ from synced ones).
+    func setupPlan(name: String) throws -> SetupPlan
+    /// Enables, installs and links an approved tool; `keepLocal` picks the side where both differ.
+    func setupTool(name: String, keepLocal: Bool) throws -> [LinkReport]
     /// Suggests a store-relative name for a live path.
     func suggestStoreName(live: String) -> String
     /// Lists installed apps that could become templates.
@@ -183,6 +189,14 @@ final class LiveCoreClient: CoreClient, @unchecked Sendable {
 
     func approveTemplate(name: String, hash: String) throws { try core.approveTemplate(name: name, hash: hash) }
     /// Forwards to the core.
+    func reloadTemplates() throws -> [String] { try core.reloadTemplates() }
+    /// Forwards to the core.
+    func setupPlan(name: String) throws -> SetupPlan { try core.setupPlan(name: name) }
+    /// Forwards to the core.
+    func setupTool(name: String, keepLocal: Bool) throws -> [LinkReport] {
+        try core.setupTool(name: name, keepLocal: keepLocal)
+    }
+    /// Forwards to the core.
     func suggestStoreName(live: String) -> String { core.suggestStoreName(live: live) }
     /// Forwards to the core.
     func discoverApps() throws -> [AppCandidate] { try core.discoverApps() }
@@ -271,6 +285,12 @@ final class FailedCoreClient: CoreClient, @unchecked Sendable {
     func templateReview(name: String) throws -> TemplateReview { throw error }
 
     func approveTemplate(name: String, hash: String) throws { throw error }
+    /// Always throws.
+    func reloadTemplates() throws -> [String] { throw error }
+    /// Always throws.
+    func setupPlan(name: String) throws -> SetupPlan { throw error }
+    /// Always throws.
+    func setupTool(name: String, keepLocal: Bool) throws -> [LinkReport] { throw error }
     /// Empty name; the core never opened.
     func suggestStoreName(live: String) -> String { "" }
     /// Always throws.

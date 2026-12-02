@@ -45,9 +45,12 @@ struct SettingsView: View {
         }
         .frame(minWidth: 720, minHeight: 480)
         .task { await model.loadSettings() }
-        .onAppear { if model.reviewRequest != nil { section = .tools } }
+        .onAppear { if model.reviewRequest != nil || model.setupChoice != nil { section = .tools } }
         .onChange(of: model.reviewRequest) { request in
             if request != nil { section = .tools }
+        }
+        .onChange(of: model.setupChoice?.tool) { tool in
+            if tool != nil { section = .tools }
         }
     }
 
@@ -521,7 +524,7 @@ private struct ToolsSection: View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(
                 title: "Tools",
-                detail: "The apps whose configs dotsync manages. Turn a tool on to sync it, then use Install, Adopt, or Use synced on it from the menu bar. Two tools that share a config path (say zed-work and zed-personal) can't both be on for the same Mac.",
+                detail: "The apps whose configs dotsync manages. Tools synced from another Mac start off: use Set up to install one and put its synced config in place. Two tools that share a config path (say zed-work and zed-personal) can't both be on for the same Mac.",
                 theme: theme
             )
             HStack {
@@ -567,7 +570,12 @@ private struct ToolsSection: View {
                             }
                         }
                         .toggleStyle(.switch)
-                        if !tool.approved {
+                        if !tool.enabled {
+                            Button("Set up") { Task { await model.setupTool(tool.name) } }
+                                .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
+                                .disabled(model.busyTool != nil)
+                                .help(ToolAction.setup.help)
+                        } else if !tool.approved {
                             StatusBadge(text: "needs review", theme: theme)
                             Button("Review...") { openReview(tool.name) }
                                 .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
@@ -602,8 +610,28 @@ private struct ToolsSection: View {
                     Task {
                         if await model.approve(reviewing) { self.reviewing = nil }
                     }
-                }, onCancel: { self.reviewing = nil })
+                }, onCancel: {
+                    self.reviewing = nil
+                    model.cancelPendingSetup()
+                })
             }
+        }
+        .confirmationDialog(
+            "\(model.setupChoice?.tool ?? "This tool") already has its own config on this Mac",
+            isPresented: Binding(
+                get: { model.setupChoice != nil },
+                // Every button (Escape picks Cancel) clears the choice itself.
+                set: { _ in }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Use synced config") { Task { await model.resolveSetupChoice(keepLocal: false) } }
+            Button("Keep this Mac's config") { Task { await model.resolveSetupChoice(keepLocal: true) } }
+            Button("Cancel", role: .cancel) { Task { await model.resolveSetupChoice(keepLocal: nil) } }
+        } message: {
+            Text("It differs from the synced copy at:\n"
+                 + (model.setupChoice?.choices.map(\.live).joined(separator: "\n") ?? "")
+                 + "\n\nThe one you don't keep is backed up next to it.")
         }
         .confirmationDialog(
             "Delete \(pendingDelete ?? "tool")?",

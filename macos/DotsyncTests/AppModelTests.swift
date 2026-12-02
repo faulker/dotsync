@@ -317,8 +317,8 @@ final class SettingsModelTests: XCTestCase {
 @MainActor
 final class PopoverModelTests: XCTestCase {
     /// A tool whose entries have the given statuses.
-    private func tool(_ statuses: [String], installed: Bool = true, approved: Bool = true) -> ToolInfo {
-        ToolInfo(name: "t", description: "", approved: approved, storeFolder: "t", enabled: true, installed: installed,
+    private func tool(_ statuses: [String], installed: Bool = true, approved: Bool = true, enabled: Bool = true) -> ToolInfo {
+        ToolInfo(name: "t", description: "", approved: approved, storeFolder: "t", enabled: enabled, installed: installed,
                  installMethod: "brew_cask",
                  entries: statuses.map { EntryInfo(live: "/tmp/x", store: "x", strategy: "link", status: $0) })
     }
@@ -335,6 +335,54 @@ final class PopoverModelTests: XCTestCase {
         XCTAssertEqual(model.actions(for: tool(["drifted"])), [])
         XCTAssertEqual(model.actions(for: tool(["linked"], installed: false)), [.install])
         XCTAssertEqual(model.actions(for: tool(["missing_store"], installed: false, approved: false)), [.review])
+        XCTAssertEqual(model.actions(for: tool(["missing_live"], approved: false, enabled: false)), [.setup])
+        XCTAssertEqual(model.actions(for: tool(["missing_live"], enabled: false)), [.setup])
+    }
+
+    /// refresh() reloads templates first, so tools synced from another Mac appear.
+    func testRefreshReloadsTemplates() async {
+        let mock = MockCoreClient()
+        let model = AppModel(client: mock, login: MockLoginItem(isEnabled: false))
+        await model.refresh()
+        XCTAssertEqual(mock.reloadCalls, 1)
+    }
+
+    /// Setting up an unapproved tool opens its review; approving continues the setup.
+    func testSetupReviewsThenSetsUp() async {
+        let mock = MockCoreClient()
+        mock.toolsResult = [tool(["missing_live"], approved: false, enabled: false)]
+        let model = AppModel(client: mock, login: MockLoginItem(isEnabled: false))
+        await model.refresh()
+        await model.run(.setup, on: "t")
+        XCTAssertEqual(model.reviewRequest, "t")
+        XCTAssertTrue(mock.setupCalls.isEmpty)
+        let review = await model.review("t")
+        _ = await model.approve(review!)
+        XCTAssertEqual(mock.setupCalls.map(\.name), ["t"])
+        XCTAssertEqual(mock.setupCalls.first?.keepLocal, false)
+        XCTAssertNil(model.pendingSetup)
+        XCTAssertTrue(model.tools[0].enabled)
+    }
+
+    /// A differing local config asks first; the answer goes to the core, and Cancel does nothing.
+    func testSetupAsksWhenLocalConfigDiffers() async {
+        let mock = MockCoreClient()
+        mock.toolsResult = [tool(["conflict"], enabled: false)]
+        mock.setupPlanResult = SetupPlan(tool: "t", installed: true,
+                                         choices: [EntryInfo(live: "/tmp/x", store: "x", strategy: "link", status: "conflict")])
+        let model = AppModel(client: mock, login: MockLoginItem(isEnabled: false))
+        await model.refresh()
+
+        await model.setupTool("t")
+        XCTAssertEqual(model.setupChoice?.tool, "t")
+        XCTAssertTrue(mock.setupCalls.isEmpty)
+        await model.resolveSetupChoice(keepLocal: nil)
+        XCTAssertNil(model.setupChoice)
+        XCTAssertTrue(mock.setupCalls.isEmpty)
+
+        await model.setupTool("t")
+        await model.resolveSetupChoice(keepLocal: true)
+        XCTAssertEqual(mock.setupCalls.map(\.keepLocal), [true])
     }
 
     /// Review loads what the template would do; approving with that hash marks it approved.

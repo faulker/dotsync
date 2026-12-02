@@ -105,5 +105,52 @@ fn review_then_approve_new_template() {
     let hash = review.split_whitespace().last().unwrap().to_string();
     assert!(!run(r.path(), &["approve", "demo", "wrong"]).status.success());
     ok(r.path(), &["approve", "demo", &hash]);
-    assert!(ok(r.path(), &["adopt", "demo"]).contains("adopted"));
+    assert!(ok(r.path(), &["status"]).contains("available"), "approved but not set up yet");
+    assert!(ok(r.path(), &["setup", "demo"]).contains("adopted"));
+}
+
+/// Reviews and approves `demo` on `root` using the hash `review` prints.
+fn approve_demo(root: &Path) {
+    let review = ok(root, &["review", "demo"]);
+    let hash = review.split_whitespace().last().unwrap().to_string();
+    ok(root, &["approve", "demo", &hash]);
+}
+
+/// A second Mac pulls a tool from the first: it is listed as available,
+/// `setup` links the synced config, and a differing local config needs an
+/// explicit choice.
+#[test]
+fn second_mac_sets_up_synced_tool() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let c = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let remote_path = remote.path().to_str().unwrap();
+
+    put_template(a.path());
+    ok(a.path(), &["target", "add", "folder", "shared", remote_path]);
+    std::fs::write(a.path().join("demo.conf"), "from A").unwrap();
+    ok(a.path(), &["adopt", "demo"]);
+    ok(a.path(), &["sync"]);
+
+    // B: empty Mac, nothing local.
+    ok(b.path(), &["target", "add", "folder", "shared", remote_path]);
+    assert!(ok(b.path(), &["sync"]).contains("new tools available: demo"));
+    let status = ok(b.path(), &["status"]);
+    assert!(status.contains("available") && status.contains("needs review"), "{status}");
+    assert!(!run(b.path(), &["setup", "demo"]).status.success(), "setup needs approval first");
+    approve_demo(b.path());
+    assert!(ok(b.path(), &["setup", "demo"]).contains("linked"));
+    assert_eq!(std::fs::read_to_string(b.path().join("demo.conf")).unwrap(), "from A");
+
+    // C: already has its own, different config.
+    ok(c.path(), &["target", "add", "folder", "shared", remote_path]);
+    std::fs::write(c.path().join("demo.conf"), "from C").unwrap();
+    ok(c.path(), &["sync"]);
+    approve_demo(c.path());
+    let out = run(c.path(), &["setup", "demo"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--keep-local"));
+    ok(c.path(), &["setup", "demo", "--keep-local"]);
+    assert_eq!(std::fs::read_to_string(c.path().join("demo.conf")).unwrap(), "from C");
 }

@@ -90,7 +90,10 @@ Signing is optional. Without secrets, builds are ad-hoc signed. Set `APPLE_CERTI
 
 There can be one `s3` target and one `folder` target. Adding a second of the same kind fails; edit the existing one instead (in the app, or by re-running `dotsync target add` with the same id). When editing an S3 target in the app, leave the keys blank to keep the ones in the Keychain.
 
+`enabled_tools` lists exactly the tools that are on for this Mac. It is per Mac and never syncs. Configs written by older versions (no `version` key, where an empty list meant "all") are upgraded on launch to list the tools approved on that Mac.
+
 ```toml
+version = 2
 machine_name = "studio"
 enabled_tools = ["zed", "ghostty", "zsh"]
 
@@ -178,12 +181,28 @@ dotsync review zed            # prints what it runs and links, plus the approve 
 dotsync approve zed <hash>    # the hash from review; refused if the template changed since
 ```
 
+## Setting up a second Mac
+
+1. Install dotsync and add the same sync target (Settings > Sync Targets, or `dotsync target add ...`).
+2. Sync. The tools from your other Mac show up under **Available** in the menu bar, switched off. Nothing is installed or changed yet.
+3. Click **Set up** on each tool you want. You review the template first (see Template approval), then dotsync installs the app and puts the synced config in place.
+4. If the app was already installed here and its config differs from the synced one, dotsync asks which to keep: **Use synced config** or **Keep this Mac's config**. The one you don't keep is backed up as `*.dotsync-bak-<timestamp>`. A config created by the install itself is a fresh default, so the synced one always wins there.
+
+CLI equivalent:
+
+```bash
+dotsync sync                   # lists new tools that arrived
+dotsync review zed && dotsync approve zed <hash>
+dotsync setup zed              # stops and asks for a flag if this Mac's config differs
+dotsync setup zed --use-synced # or --keep-local
+```
+
 ## Adding a tool
 
 1. Copy `templates/ghostty.toml` to a new name.
 2. Set `name`, the install method, a check, and each live path.
 3. Put the file in `~/Library/Application Support/dotsync/store/_templates/` (Settings, Tools, Open templates folder), or keep it in the repo's `templates/` and copy it there. A file added by hand needs approving once (see Template approval).
-4. Enable the tool in Settings. The menu bar then shows only the actions that apply: **Install**, **Adopt** (move this Mac's existing config into dotsync), or **Use synced** (replace this Mac's config with the synced copy, backing up the old one; this is `dotsync link` on the CLI). A tool that's fully in place shows no buttons.
+4. Click **Set up** on it (or enable it in Settings). The menu bar then shows only the actions that apply: **Install**, **Adopt** (move this Mac's existing config into dotsync), or **Use synced** (replace this Mac's config with the synced copy, backing up the old one; this is `dotsync link` on the CLI). A tool that's fully in place shows no buttons.
 
 ## Menu bar and conflicts
 
@@ -258,6 +277,7 @@ dotsync link [--dry-run] [TOOL]
 dotsync adopt TOOL [--force] [--dry-run]
 dotsync unlink [--dry-run] [TOOL]
 dotsync import FOLDER [--dry-run]
+dotsync setup TOOL [--keep-local|--use-synced]
 dotsync status
 dotsync sync
 dotsync conflicts

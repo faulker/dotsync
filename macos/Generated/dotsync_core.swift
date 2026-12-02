@@ -607,9 +607,12 @@ public protocol DotsyncProtocol: AnyObject, Sendable {
     func recentLogs(limit: UInt64, minLevel: LogLevel) throws  -> [LogEvent]
     
     /**
-     * Re-reads the template folder (a dropped-in TOML appears as a tool).
+     * Re-reads the template folder (a dropped-in or synced TOML appears as a
+     * tool, switched off). Does nothing when the templates are unchanged, so
+     * it is cheap to call after every sync. Returns the names of tools that
+     * were not loaded before.
      */
-    func reloadTemplates() throws 
+    func reloadTemplates() throws  -> [String]
     
     /**
      * Removes a target and its Keychain item.
@@ -634,8 +637,8 @@ public protocol DotsyncProtocol: AnyObject, Sendable {
     func saveTemplate(draft: ToolDraft) throws  -> String
     
     /**
-     * Enables or disables a tool. At least one tool must stay enabled (an
-     * empty list in the config means "all").
+     * Enables or disables a tool. Enabling fails when it shares a live path
+     * with another enabled tool.
      */
     func setToolEnabled(name: String, enabledFlag: Bool) throws 
     
@@ -643,6 +646,24 @@ public protocol DotsyncProtocol: AnyObject, Sendable {
      * Current settings.
      */
     func settings() throws  -> Settings
+    
+    /**
+     * What setting up `name` needs decided: entries where this Mac already
+     * has its own config that differs from the synced copy. Only an
+     * installed tool can have one; a fresh install's defaults never win.
+     */
+    func setupPlan(name: String) throws  -> SetupPlan
+    
+    /**
+     * Sets up an approved tool on this Mac: enables it, installs it if
+     * missing, then puts its configs in place. A config only this Mac has is
+     * adopted; a synced one is linked. Where both exist and differ,
+     * `keep_local` picks this Mac's config (adopted, synced copy backed up)
+     * or the synced one (linked, local copy backed up). If the tool was not
+     * installed before, its config is a fresh default and the synced copy
+     * always wins.
+     */
+    func setupTool(name: String, keepLocal: Bool) throws  -> [LinkReport]
     
     /**
      * Starts background syncing (file events plus polling). The optional
@@ -996,12 +1017,16 @@ open func recentLogs(limit: UInt64, minLevel: LogLevel)throws  -> [LogEvent]  {
 }
     
     /**
-     * Re-reads the template folder (a dropped-in TOML appears as a tool).
+     * Re-reads the template folder (a dropped-in or synced TOML appears as a
+     * tool, switched off). Does nothing when the templates are unchanged, so
+     * it is cheap to call after every sync. Returns the names of tools that
+     * were not loaded before.
      */
-open func reloadTemplates()throws   {try rustCallWithError(FfiConverterTypeDotsyncError_lift) {
+open func reloadTemplates()throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeDotsyncError_lift) {
     uniffi_dotsync_core_fn_method_dotsync_reload_templates(self.uniffiClonePointer(),$0
     )
-}
+})
 }
     
     /**
@@ -1049,8 +1074,8 @@ open func saveTemplate(draft: ToolDraft)throws  -> String  {
 }
     
     /**
-     * Enables or disables a tool. At least one tool must stay enabled (an
-     * empty list in the config means "all").
+     * Enables or disables a tool. Enabling fails when it shares a live path
+     * with another enabled tool.
      */
 open func setToolEnabled(name: String, enabledFlag: Bool)throws   {try rustCallWithError(FfiConverterTypeDotsyncError_lift) {
     uniffi_dotsync_core_fn_method_dotsync_set_tool_enabled(self.uniffiClonePointer(),
@@ -1066,6 +1091,37 @@ open func setToolEnabled(name: String, enabledFlag: Bool)throws   {try rustCallW
 open func settings()throws  -> Settings  {
     return try  FfiConverterTypeSettings_lift(try rustCallWithError(FfiConverterTypeDotsyncError_lift) {
     uniffi_dotsync_core_fn_method_dotsync_settings(self.uniffiClonePointer(),$0
+    )
+})
+}
+    
+    /**
+     * What setting up `name` needs decided: entries where this Mac already
+     * has its own config that differs from the synced copy. Only an
+     * installed tool can have one; a fresh install's defaults never win.
+     */
+open func setupPlan(name: String)throws  -> SetupPlan  {
+    return try  FfiConverterTypeSetupPlan_lift(try rustCallWithError(FfiConverterTypeDotsyncError_lift) {
+    uniffi_dotsync_core_fn_method_dotsync_setup_plan(self.uniffiClonePointer(),
+        FfiConverterString.lower(name),$0
+    )
+})
+}
+    
+    /**
+     * Sets up an approved tool on this Mac: enables it, installs it if
+     * missing, then puts its configs in place. A config only this Mac has is
+     * adopted; a synced one is linked. Where both exist and differ,
+     * `keep_local` picks this Mac's config (adopted, synced copy backed up)
+     * or the synced one (linked, local copy backed up). If the tool was not
+     * installed before, its config is a fresh default and the synced copy
+     * always wins.
+     */
+open func setupTool(name: String, keepLocal: Bool)throws  -> [LinkReport]  {
+    return try  FfiConverterSequenceTypeLinkReport.lift(try rustCallWithError(FfiConverterTypeDotsyncError_lift) {
+    uniffi_dotsync_core_fn_method_dotsync_setup_tool(self.uniffiClonePointer(),
+        FfiConverterString.lower(name),
+        FfiConverterBool.lower(keepLocal),$0
     )
 })
 }
@@ -3030,6 +3086,107 @@ public func FfiConverterTypeSettings_lift(_ buf: RustBuffer) throws -> Settings 
 #endif
 public func FfiConverterTypeSettings_lower(_ value: Settings) -> RustBuffer {
     return FfiConverterTypeSettings.lower(value)
+}
+
+
+/**
+ * What setting up a tool on this Mac would need decided first.
+ */
+public struct SetupPlan {
+    /**
+     * Tool name.
+     */
+    public var tool: String
+    /**
+     * Whether the tool is already installed here.
+     */
+    public var installed: Bool
+    /**
+     * Entries where this Mac already has its own config that differs from
+     * the synced copy. Non-empty only when `installed`; the user picks a side.
+     */
+    public var choices: [EntryInfo]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Tool name.
+         */tool: String, 
+        /**
+         * Whether the tool is already installed here.
+         */installed: Bool, 
+        /**
+         * Entries where this Mac already has its own config that differs from
+         * the synced copy. Non-empty only when `installed`; the user picks a side.
+         */choices: [EntryInfo]) {
+        self.tool = tool
+        self.installed = installed
+        self.choices = choices
+    }
+}
+
+#if compiler(>=6)
+extension SetupPlan: Sendable {}
+#endif
+
+
+extension SetupPlan: Equatable, Hashable {
+    public static func ==(lhs: SetupPlan, rhs: SetupPlan) -> Bool {
+        if lhs.tool != rhs.tool {
+            return false
+        }
+        if lhs.installed != rhs.installed {
+            return false
+        }
+        if lhs.choices != rhs.choices {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(tool)
+        hasher.combine(installed)
+        hasher.combine(choices)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSetupPlan: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SetupPlan {
+        return
+            try SetupPlan(
+                tool: FfiConverterString.read(from: &buf), 
+                installed: FfiConverterBool.read(from: &buf), 
+                choices: FfiConverterSequenceTypeEntryInfo.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SetupPlan, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.tool, into: &buf)
+        FfiConverterBool.write(value.installed, into: &buf)
+        FfiConverterSequenceTypeEntryInfo.write(value.choices, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSetupPlan_lift(_ buf: RustBuffer) throws -> SetupPlan {
+    return try FfiConverterTypeSetupPlan.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSetupPlan_lower(_ value: SetupPlan) -> RustBuffer {
+    return FfiConverterTypeSetupPlan.lower(value)
 }
 
 
@@ -5147,7 +5304,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_dotsync_core_checksum_method_dotsync_recent_logs() != 17944) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_dotsync_core_checksum_method_dotsync_reload_templates() != 6327) {
+    if (uniffi_dotsync_core_checksum_method_dotsync_reload_templates() != 17264) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_dotsync_core_checksum_method_dotsync_remove_target() != 42756) {
@@ -5162,10 +5319,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_dotsync_core_checksum_method_dotsync_save_template() != 45933) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_dotsync_core_checksum_method_dotsync_set_tool_enabled() != 40828) {
+    if (uniffi_dotsync_core_checksum_method_dotsync_set_tool_enabled() != 28302) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_dotsync_core_checksum_method_dotsync_settings() != 35763) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_dotsync_core_checksum_method_dotsync_setup_plan() != 16689) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_dotsync_core_checksum_method_dotsync_setup_tool() != 35330) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_dotsync_core_checksum_method_dotsync_start_watching() != 56791) {

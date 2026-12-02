@@ -199,12 +199,13 @@ pub fn load_templates(dir: &Path) -> Result<Vec<Tool>> {
     Ok(tools)
 }
 
-/// Returns the tools enabled in `config`. An empty `enabled_tools` list means
-/// every tool is enabled.
+/// Returns the tools enabled in `config`. The list is literal: an empty
+/// `enabled_tools` means no tool is enabled (`Dotsync::build` migrates older
+/// configs where empty meant "all").
 pub fn enabled<'a>(tools: &'a [Tool], config: &Config) -> Vec<&'a Tool> {
     tools
         .iter()
-        .filter(|t| config.enabled_tools.is_empty() || config.enabled_tools.contains(&t.name))
+        .filter(|t| config.enabled_tools.contains(&t.name))
         .collect()
 }
 
@@ -293,6 +294,7 @@ mod tests {
         let d = dir_with(&[("a.toml", &tpl("a", "~/same", "a")), ("b.toml", &tpl("b", "~/same", "b"))]);
         let tools = load_templates(d.path()).unwrap();
         let mut cfg: Config = toml::from_str("machine_name = \"m\"").unwrap();
+        cfg.enabled_tools = vec!["a".into(), "b".into()];
         let e = check_enabled_clashes(&tools, &cfg).unwrap_err().to_string();
         assert!(e.contains("enable only one"), "{e}");
         cfg.enabled_tools = vec!["b".into()];
@@ -333,11 +335,11 @@ mod tests {
     }
 
     #[test]
-    fn enabled_filters_and_empty_means_all() {
+    fn enabled_filters_and_empty_means_none() {
         let d = dir_with(&[("a.toml", &tpl("a", "~/a", "a")), ("b.toml", &tpl("b", "~/b", "b"))]);
         let tools = load_templates(d.path()).unwrap();
         let mut cfg: Config = toml::from_str("machine_name = \"m\"").unwrap();
-        assert_eq!(enabled(&tools, &cfg).len(), 2);
+        assert!(enabled(&tools, &cfg).is_empty());
         cfg.enabled_tools = vec!["b".into()];
         let on = enabled(&tools, &cfg);
         assert_eq!(on.len(), 1);

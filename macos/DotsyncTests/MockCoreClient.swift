@@ -41,6 +41,10 @@ final class MockCoreClient: CoreClient, @unchecked Sendable {
     private(set) var syncNowCalls = 0
     private(set) var syncTargetCalls: [String] = []
     private(set) var approvals: [(name: String, hash: String)] = []
+    private(set) var reloadCalls = 0
+    /// Plan `setupPlan` returns; nil means no choices.
+    var setupPlanResult: SetupPlan?
+    private(set) var setupCalls: [(name: String, keepLocal: Bool)] = []
     var versionsResult: Result<ConflictVersions, Error> = .success(
         ConflictVersions(local: "a\nb", remote: "a\nc", localMissing: false, remoteMissing: false, binary: false))
     private(set) var versionsCalls: [String] = []
@@ -73,6 +77,21 @@ final class MockCoreClient: CoreClient, @unchecked Sendable {
     func templateReview(name: String) throws -> TemplateReview {
         TemplateReview(name: name, text: "name = \"\(name)\"", hash: "h-\(name)", approved: false,
                        commands: ["install script: sh -c \"true\""], livePaths: ["~/.\(name)rc"])
+    }
+    /// Counts reloads; templates never change in the mock.
+    func reloadTemplates() throws -> [String] {
+        reloadCalls += 1
+        return []
+    }
+    /// The canned plan, or one with no choices.
+    func setupPlan(name: String) throws -> SetupPlan {
+        setupPlanResult ?? SetupPlan(tool: name, installed: true, choices: [])
+    }
+    /// Records the call and marks the tool enabled.
+    func setupTool(name: String, keepLocal: Bool) throws -> [LinkReport] {
+        setupCalls.append((name, keepLocal))
+        if let index = toolsResult.firstIndex(where: { $0.name == name }) { toolsResult[index].enabled = true }
+        return []
     }
     /// Records the approval and marks the tool approved.
     func approveTemplate(name: String, hash: String) throws {

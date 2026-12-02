@@ -136,9 +136,11 @@ struct MenuContentView: View {
         }
     }
 
-    /// One card per tool, with the actions that apply to it.
+    /// One card per tool, with the actions that apply to it. Tools that are
+    /// off (such as ones synced from another Mac) are listed under "Available".
     private var toolList: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let available = model.tools.filter { !$0.enabled }
+        return VStack(alignment: .leading, spacing: 8) {
             Text("Tools")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(theme.mutedForeground)
@@ -147,8 +149,17 @@ struct MenuContentView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(theme.mutedForeground)
             }
-            ForEach(model.tools, id: \.name) { tool in
+            ForEach(model.tools.filter(\.enabled), id: \.name) { tool in
                 toolRow(tool)
+            }
+            if !available.isEmpty {
+                Text("Available")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(theme.mutedForeground)
+                    .padding(.top, 4)
+                ForEach(available, id: \.name) { tool in
+                    toolRow(tool)
+                }
             }
         }
     }
@@ -162,12 +173,14 @@ struct MenuContentView: View {
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(theme.foreground)
                         .lineLimit(1)
-                    if !tool.approved {
+                    if !tool.enabled {
+                        // Badges describe a set-up tool; an available one just offers Set up.
+                    } else if !tool.approved {
                         StatusBadge(text: "needs review", theme: theme)
                     } else if !tool.installed && tool.installMethod != "none" {
                         StatusBadge(text: "not installed", theme: theme)
                     }
-                    if tool.approved, let status = entrySummary(tool) {
+                    if tool.enabled, tool.approved, let status = entrySummary(tool) {
                         StatusBadge(text: status, theme: theme)
                     }
                     Spacer(minLength: 4)
@@ -177,7 +190,11 @@ struct MenuContentView: View {
                                 model.requestReview(tool.name)
                                 open("settings")
                             } else {
-                                Task { await model.run(action, on: tool.name) }
+                                Task {
+                                    await model.run(action, on: tool.name)
+                                    // Setup may need a review or a choice; both live in Settings.
+                                    if model.reviewRequest != nil || model.setupChoice != nil { open("settings") }
+                                }
                             }
                         }
                             .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))

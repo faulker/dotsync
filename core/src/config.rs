@@ -7,6 +7,10 @@ use std::path::Path;
 /// Top-level `config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
+    /// Format version. 1 (files written before versions existed): an empty
+    /// `enabled_tools` means "all". 2 and later: the list is literal.
+    #[serde(default = "legacy_version")]
+    pub version: u32,
     /// Name of this machine; required.
     pub machine_name: String,
     /// Template names the user has enabled.
@@ -29,6 +33,14 @@ pub struct SyncConfig {
     /// Seconds of quiet after a local change before syncing.
     #[serde(default = "default_debounce")]
     pub debounce_secs: u64,
+}
+
+/// Current config format version.
+pub const CONFIG_VERSION: u32 = 2;
+
+/// Version assumed for a file with no `version` key.
+fn legacy_version() -> u32 {
+    1
 }
 
 /// Default poll interval.
@@ -79,7 +91,13 @@ pub enum TargetConfig {
 impl Config {
     /// A fresh config for first run with the given machine name.
     pub fn new(machine_name: String) -> Self {
-        Config { machine_name, enabled_tools: vec![], sync: SyncConfig::default(), targets: vec![] }
+        Config {
+            version: CONFIG_VERSION,
+            machine_name,
+            enabled_tools: vec![],
+            sync: SyncConfig::default(),
+            targets: vec![],
+        }
     }
 
     /// A fresh config named after this host (read at runtime via `hostname`).
@@ -165,6 +183,14 @@ mod tests {
         let cfg = Config::parse("machine_name = \"m\"", Path::new("c.toml")).unwrap();
         assert_eq!(cfg.sync.poll_interval_secs, 300);
         assert_eq!(cfg.sync.debounce_secs, 10);
+    }
+
+    /// A file without `version` is a legacy (v1) config; new configs are current.
+    #[test]
+    fn version_defaults() {
+        let cfg = Config::parse("machine_name = \"m\"", Path::new("c.toml")).unwrap();
+        assert_eq!(cfg.version, 1);
+        assert_eq!(Config::new("m".into()).version, CONFIG_VERSION);
     }
 
     /// A missing required key is named in the error.

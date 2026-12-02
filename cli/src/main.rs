@@ -102,6 +102,18 @@ enum Command {
         /// Hash printed by `dotsync review`.
         hash: String,
     },
+    /// Set up an approved tool on this Mac: enable, install, then link its
+    /// synced config (or adopt this Mac's config when nothing is synced yet).
+    Setup {
+        /// Tool name.
+        tool: String,
+        /// Where this Mac's config differs from the synced one, keep this Mac's.
+        #[arg(long, conflicts_with = "use_synced")]
+        keep_local: bool,
+        /// Where this Mac's config differs from the synced one, use the synced one.
+        #[arg(long)]
+        use_synced: bool,
+    },
     /// Run one sync pass against all targets.
     Sync,
     /// List unresolved sync conflicts.
@@ -199,7 +211,10 @@ fn print_links(reports: &[dotsync_core::app::LinkReport]) -> bool {
 /// Prints tools with entry statuses and the engine status.
 fn run_status(ds: &Dotsync) -> Result<bool, DotsyncError> {
     for t in ds.tools()? {
-        let mut state = if t.enabled { String::new() } else { " [disabled]".to_string() };
+        let mut state = String::new();
+        if !t.enabled {
+            state.push_str(&format!(" [available: dotsync setup {}]", t.name));
+        }
         if !t.approved {
             state.push_str(&format!(" [needs review: dotsync review {}]", t.name));
         }
@@ -277,10 +292,26 @@ fn run(ds: &Dotsync, command: Command) -> Result<bool, DotsyncError> {
         Command::Unlink { dry_run, tool } => Ok(!print_links(&ds.unlink(tool, dry_run)?)),
         Command::Import { folder, dry_run } => Ok(!print_links(&ds.import_folder(folder, dry_run)?)),
         Command::Status => run_status(ds),
+        Command::Setup { tool, keep_local, use_synced } => {
+            let plan = ds.setup_plan(tool.clone())?;
+            if !plan.choices.is_empty() && !keep_local && !use_synced {
+                eprintln!("{tool} already has its own config on this Mac that differs from the synced one:");
+                for c in &plan.choices {
+                    eprintln!("  {}", c.live);
+                }
+                eprintln!("run again with --keep-local (keep this Mac's) or --use-synced (use the synced one); the other side is backed up");
+                return Ok(false);
+            }
+            Ok(!print_links(&ds.setup_tool(tool, keep_local)?))
+        }
         Command::Sync => {
             ds.sync_now()?;
             let st = ds.status()?;
             println!("synced; {} conflict(s)", st.conflict_count);
+            let added = ds.reload_templates()?;
+            if !added.is_empty() {
+                println!("new tools available: {}; run `dotsync setup <tool>`", added.join(", "));
+            }
             Ok(true)
         }
         Command::Conflicts => {

@@ -12,6 +12,7 @@ use crate::sync::{start_watching, Conflict, ConflictVersions, EngineStatus, Reso
 use crate::target::{self, S3Secrets, Target};
 use crate::template::{check_enabled_clashes, enabled, load_templates, Check, Strategy, Tool};
 use crate::wizard::{self, AppCandidate, PathSuggestion, ToolDraft};
+use crate::config::CONFIG_VERSION;
 use crate::{Config, Paths};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -75,6 +76,19 @@ pub struct ToolInfo {
     pub install_method: String,
     /// Managed paths.
     pub entries: Vec<EntryInfo>,
+}
+
+/// What setting up a tool on this Mac would need decided first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct SetupPlan {
+    /// Tool name.
+    pub tool: String,
+    /// Whether the tool is already installed here.
+    pub installed: bool,
+    /// Entries where this Mac already has its own config that differs from
+    /// the synced copy. Non-empty only when `installed`; the user picks a side.
+    pub choices: Vec<EntryInfo>,
 }
 
 /// Result of installing one tool.
@@ -242,6 +256,36 @@ fn method_name(tool: &Tool) -> &'static str {
     }
 }
 
+/// What setting up one entry does, decided from its on-disk state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntrySetup {
+    /// Nothing synced and nothing here: leave it.
+    Skip,
+    /// Only this Mac has a config: take it into the store.
+    Adopt,
+    /// Put the synced copy in place (nothing here, same content, or ours already).
+    Link,
+    /// Both sides have a config and they differ: the user picks.
+    Choose,
+}
+
+/// Decides how `setup_tool` handles one entry.
+fn entry_setup(paths: &Paths, tool: &Tool, entry: &crate::template::ConfigEntry) -> crate::Result<EntrySetup> {
+    let (live, store) = link::entry_paths(paths, tool, entry)?;
+    Ok(match link::status(paths, tool, entry)? {
+        EntryStatus::MissingStore if live.symlink_metadata().is_ok() && live.exists() => EntrySetup::Adopt,
+        EntryStatus::MissingStore => EntrySetup::Skip,
+        EntryStatus::Conflict | EntryStatus::Drifted | EntryStatus::WrongTarget => {
+            if live.exists() && link::hash_path(&live)? != link::hash_path(&store)? {
+                EntrySetup::Choose
+            } else {
+                EntrySetup::Link
+            }
+        }
+        _ => EntrySetup::Link,
+    })
+}
+
 impl Dotsync {
     /// Builds the object from paths and a keychain: loads (or defaults) the
     /// config and the templates, creating the templates folder if needed.
@@ -263,6 +307,21 @@ impl Dotsync {
                 a
             }
         };
+        let mut config = config;
+        let fresh = !paths.config_file.exists();
+        if fresh || config.version < CONFIG_VERSION {
+            // Old configs used an empty list for "all", and a first run used to
+            // turn on every template. Keep exactly the tools in use here (the
+            // approved ones); templates synced from another Mac start off.
+            if config.enabled_tools.is_empty() {
+                config.enabled_tools =
+                    tools.iter().filter(|t| approvals.is_approved(t)).map(|t| t.name.clone()).collect();
+            }
+            config.version = CONFIG_VERSION;
+            // Saved even on a first run, so later runs don't redo this and
+            // switch on tools that were approved meanwhile.
+            config.save(&paths.config_file)?;
+        }
         let inner = Inner { config, tools, engine: None, watch: None, observer: None, paused: false, approvals };
         Ok(Arc::new(Dotsync { paths, keychain, inner: Mutex::new(inner) }))
     }
@@ -368,6 +427,18 @@ impl Dotsync {
             }
         }
         Ok(out)
+    }
+
+    /// Looks up an approved tool by name (any enabled state).
+    fn approved_tool(&self, name: &str) -> Result<Tool, DotsyncError> {
+        let inner = lock(&self.inner)?;
+        let tool = inner.tools.iter().find(|t| t.name == name).cloned().ok_or_else(|| fail(format!("unknown tool {name:?}")))?;
+        if !inner.approvals.is_approved(&tool) {
+            return Err(fail(format!(
+                "tool {name:?} is new or changed and not approved on this Mac; review it in Settings > Tools or run `dotsync review {name}`"
+            )));
+        }
+        Ok(tool)
     }
 
     /// Enabled tools, narrowed to `name` when given (error when unknown).
@@ -513,24 +584,17 @@ impl Dotsync {
             .collect())
     }
 
-    /// Enables or disables a tool. At least one tool must stay enabled (an
-    /// empty list in the config means "all").
+    /// Enables or disables a tool. Enabling fails when it shares a live path
+    /// with another enabled tool.
     pub fn set_tool_enabled(&self, name: String, enabled_flag: bool) -> Result<(), DotsyncError> {
         let mut inner = lock(&self.inner)?;
         if !inner.tools.iter().any(|t| t.name == name) {
             return Err(fail(format!("unknown tool {name:?}")));
         }
-        let mut list: Vec<String> = if inner.config.enabled_tools.is_empty() {
-            inner.tools.iter().map(|t| t.name.clone()).collect()
-        } else {
-            inner.config.enabled_tools.clone()
-        };
+        let mut list = inner.config.enabled_tools.clone();
         list.retain(|n| *n != name);
         if enabled_flag {
             list.push(name);
-        }
-        if list.is_empty() {
-            return Err(fail("at least one tool must stay enabled"));
         }
         let mut next = inner.config.clone();
         next.enabled_tools = list;
@@ -540,17 +604,87 @@ impl Dotsync {
         self.rebuild(&mut inner)
     }
 
+    /// What setting up `name` needs decided: entries where this Mac already
+    /// has its own config that differs from the synced copy. Only an
+    /// installed tool can have one; a fresh install's defaults never win.
+    pub fn setup_plan(&self, name: String) -> Result<SetupPlan, DotsyncError> {
+        let tool = self.approved_tool(&name)?;
+        let installed = is_installed(&tool, &RealRunner, find_brew_real().as_deref(), &self.paths.home).unwrap_or(false);
+        let mut choices = Vec::new();
+        if installed {
+            for e in &tool.config {
+                if entry_setup(&self.paths, &tool, e)? == EntrySetup::Choose {
+                    let (live, store) = link::entry_paths(&self.paths, &tool, e)?;
+                    let status = status_name(link::status(&self.paths, &tool, e)?).to_string();
+                    let strategy = if e.strategy == Strategy::Copy { "copy" } else { "link" };
+                    choices.push(EntryInfo {
+                        live: live.display().to_string(),
+                        store: store.display().to_string(),
+                        strategy: strategy.into(),
+                        status,
+                    });
+                }
+            }
+        }
+        Ok(SetupPlan { tool: name, installed, choices })
+    }
+
+    /// Sets up an approved tool on this Mac: enables it, installs it if
+    /// missing, then puts its configs in place. A config only this Mac has is
+    /// adopted; a synced one is linked. Where both exist and differ,
+    /// `keep_local` picks this Mac's config (adopted, synced copy backed up)
+    /// or the synced one (linked, local copy backed up). If the tool was not
+    /// installed before, its config is a fresh default and the synced copy
+    /// always wins.
+    pub fn setup_tool(&self, name: String, keep_local: bool) -> Result<Vec<LinkReport>, DotsyncError> {
+        let tool = self.approved_tool(&name)?;
+        let was_installed = is_installed(&tool, &RealRunner, find_brew_real().as_deref(), &self.paths.home).unwrap_or(false);
+        self.set_tool_enabled(name.clone(), true)?;
+        if !was_installed {
+            for r in self.install(Some(name.clone()), false)? {
+                if r.outcome == "failed" || r.outcome == "brew_missing" {
+                    return Err(fail(format!("could not install {name}: {}", r.detail)));
+                }
+            }
+        }
+        let local_wins = keep_local && was_installed;
+        let mut out = Vec::new();
+        for e in &tool.config {
+            let step = entry_setup(&self.paths, &tool, e).and_then(|s| match s {
+                EntrySetup::Skip => Ok(None),
+                EntrySetup::Adopt => link::adopt(&self.paths, &tool, e, false, false).map(Some),
+                EntrySetup::Choose if local_wins => link::adopt(&self.paths, &tool, e, true, false).map(Some),
+                EntrySetup::Link | EntrySetup::Choose => link::link(&self.paths, &tool, e, false).map(Some),
+            });
+            match step {
+                Ok(Some(o)) => out.push(link_report(&o)),
+                Ok(None) => {}
+                Err(err) => out.push(error_report(&tool, &e.live, &err)),
+            }
+        }
+        Ok(out)
+    }
+
     /// The folder holding tool template TOML files.
     pub fn templates_dir(&self) -> String {
         self.paths.templates_dir.display().to_string()
     }
 
-    /// Re-reads the template folder (a dropped-in TOML appears as a tool).
-    pub fn reload_templates(&self) -> Result<(), DotsyncError> {
+    /// Re-reads the template folder (a dropped-in or synced TOML appears as a
+    /// tool, switched off). Does nothing when the templates are unchanged, so
+    /// it is cheap to call after every sync. Returns the names of tools that
+    /// were not loaded before.
+    pub fn reload_templates(&self) -> Result<Vec<String>, DotsyncError> {
         let tools = load_templates(&self.paths.templates_dir)?;
         let mut inner = lock(&self.inner)?;
+        if tools == inner.tools {
+            return Ok(vec![]);
+        }
+        let added: Vec<String> =
+            tools.iter().filter(|t| !inner.tools.iter().any(|o| o.name == t.name)).map(|t| t.name.clone()).collect();
         inner.tools = tools;
-        self.rebuild(&mut inner)
+        self.rebuild(&mut inner)?;
+        Ok(added)
     }
 
     /// Validates a wizard draft with the same rules as `load_templates` (plus
@@ -566,16 +700,11 @@ impl Dotsync {
     /// written path. The file is removed again if the reload fails.
     pub fn save_template(&self, draft: ToolDraft) -> Result<String, DotsyncError> {
         let (tool, text, clashes) = {
-            let mut inner = lock(&self.inner)?;
+            let inner = lock(&self.inner)?;
             let (tool, text) = wizard::check_draft(draft, &inner.tools, &self.paths.templates_dir, None)?;
             let clashes = enabled(&inner.tools, &inner.config)
                 .iter()
                 .any(|t| t.config.iter().any(|e| tool.config.iter().any(|n| n.live == e.live)));
-            // "All enabled" would switch the new tool on too; pin today's list so it starts off.
-            if clashes && inner.config.enabled_tools.is_empty() {
-                inner.config.enabled_tools = inner.tools.iter().map(|t| t.name.clone()).collect();
-                self.save(&inner)?;
-            }
             (tool, text, clashes)
         };
         // Written here, so it is the user's own: approve it on this Mac.
@@ -586,10 +715,8 @@ impl Dotsync {
             let _ = self.reload_templates();
             return Err(e);
         }
-        // An empty enabled list already means "all enabled", new tools included.
         // A tool sharing a live path with an enabled one is saved switched off.
-        let all_enabled = lock(&self.inner)?.config.enabled_tools.is_empty();
-        if !all_enabled && !clashes {
+        if !clashes {
             self.set_tool_enabled(tool.name, true)?;
         }
         Ok(path.display().to_string())
@@ -709,8 +836,7 @@ impl Dotsync {
         }
         self.reload_templates()?;
         let mut inner = lock(&self.inner)?;
-        // An empty list means "all enabled", so never empty it here.
-        if inner.config.enabled_tools.len() > 1 && inner.config.enabled_tools.contains(&name) {
+        if inner.config.enabled_tools.contains(&name) {
             inner.config.enabled_tools.retain(|n| *n != name);
             self.save(&inner)?;
             self.rebuild(&mut inner)?;
@@ -1010,10 +1136,12 @@ mod tests {
     /// A tool template with one link entry under the temp root.
     const TPL: &str = "name = \"demo\"\n[install]\nmethod = \"none\"\n[[config]]\nlive = \"~/demo.conf\"\nstore = \"demo.conf\"\n";
 
-    /// Approves `name` the way the UI does: review, then approve that hash.
+    /// Approves `name` the way the UI does (review, then approve that hash)
+    /// and enables it.
     fn approve(ds: &Dotsync, name: &str) {
         let review = ds.template_review(name.into()).unwrap();
         ds.approve_template(name.into(), review.hash).unwrap();
+        ds.set_tool_enabled(name.into(), true).unwrap();
     }
 
     /// Full flow in a temp root: folder target, adopt, sync, status, logs.
@@ -1045,7 +1173,9 @@ mod tests {
 
         ds.remove_target("f".into()).unwrap();
         assert!(ds.targets().unwrap().is_empty());
-        assert!(ds.set_tool_enabled("demo".into(), false).is_err());
+        ds.set_tool_enabled("demo".into(), false).unwrap();
+        assert!(ds.tools().unwrap().iter().all(|t| !t.enabled), "the last tool can be turned off");
+        assert!(ds.set_tool_enabled("nope".into(), true).is_err());
         assert!(ds.adopt("nope".into(), false, false).is_err());
     }
 
@@ -1127,6 +1257,7 @@ mod tests {
         let file = Path::new(&ds.templates_dir()).join("evil.toml");
         std::fs::write(&file, tpl("true")).unwrap();
         ds.reload_templates().unwrap();
+        ds.set_tool_enabled("evil".into(), true).unwrap();
         std::fs::write(root.path().join("evil.conf"), "x").unwrap();
 
         let info = ds.tools().unwrap();
@@ -1172,5 +1303,130 @@ mod tests {
         let demo2 = load_templates(&paths.templates_dir).unwrap();
         assert!(saved.is_approved(&demo2[0]));
         assert!(!std::fs::read_to_string(&paths.approvals).unwrap().contains("\"demo\""), "old name revoked");
+    }
+    /// A Dotsync in a fresh temp root with `TPL` arriving after first run,
+    /// the way a template synced from another Mac does.
+    fn second_mac(tag: &str) -> (tempfile::TempDir, Arc<Dotsync>) {
+        let root = tempfile::tempdir().unwrap();
+        let ds = Dotsync::with_keychain(Some(root.path().display().to_string()), format!("dotsync-test-{tag}")).unwrap();
+        std::fs::write(Path::new(&ds.templates_dir()).join("demo.toml"), TPL).unwrap();
+        ds.reload_templates().unwrap();
+        (root, ds)
+    }
+
+    /// Store path of the demo entry under `root`.
+    fn demo_store(root: &Path) -> std::path::PathBuf {
+        Paths::with_root(root).store_dir.join("demo/demo.conf")
+    }
+
+    /// Approves the demo template without enabling it.
+    fn approve_only(ds: &Dotsync) {
+        let review = ds.template_review("demo".into()).unwrap();
+        ds.approve_template("demo".into(), review.hash).unwrap();
+    }
+
+    /// A synced template shows up after a reload, switched off and unapproved;
+    /// an unchanged reload is a no-op that keeps the engine.
+    #[test]
+    fn synced_template_listed_off() {
+        let root = tempfile::tempdir().unwrap();
+        let ds = Dotsync::with_keychain(Some(root.path().display().to_string()), "dotsync-test-synced".into()).unwrap();
+        ds.status().unwrap();
+        std::fs::write(Path::new(&ds.templates_dir()).join("demo.toml"), TPL).unwrap();
+        assert_eq!(ds.reload_templates().unwrap(), ["demo"]);
+        let tools = ds.tools().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert!(!tools[0].enabled && !tools[0].approved);
+
+        let before = Arc::as_ptr(lock(&ds.inner).unwrap().engine.as_ref().unwrap());
+        assert!(ds.reload_templates().unwrap().is_empty());
+        let after = Arc::as_ptr(lock(&ds.inner).unwrap().engine.as_ref().unwrap());
+        assert_eq!(before, after, "unchanged reload must not rebuild the engine");
+    }
+
+    /// A legacy config (empty list meant "all") keeps only approved tools on.
+    #[test]
+    fn legacy_config_enables_approved_only() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::with_root(root.path());
+        std::fs::create_dir_all(&paths.templates_dir).unwrap();
+        std::fs::write(paths.templates_dir.join("demo.toml"), TPL).unwrap();
+        std::fs::write(paths.templates_dir.join("other.toml"), TPL.replace("demo", "other")).unwrap();
+        let mut approvals = Approvals::default();
+        approvals.approve(&load_templates(&paths.templates_dir).unwrap()[0]).unwrap();
+        approvals.save(&paths.approvals).unwrap();
+        std::fs::write(&paths.config_file, "machine_name = \"m\"\nenabled_tools = []\n").unwrap();
+
+        let ds = Dotsync::with_keychain(Some(root.path().display().to_string()), "dotsync-test-legacy".into()).unwrap();
+        let on: Vec<String> = ds.tools().unwrap().into_iter().filter(|t| t.enabled).map(|t| t.name).collect();
+        assert_eq!(on, ["demo"]);
+        let saved = Config::load(&paths.config_file).unwrap();
+        assert_eq!(saved.version, CONFIG_VERSION);
+        assert_eq!(saved.enabled_tools, ["demo"]);
+    }
+
+    /// Setup needs approval, then links a synced config and enables the tool.
+    #[test]
+    fn setup_links_synced_config() {
+        let (root, ds) = second_mac("setup-synced");
+        let e = ds.setup_tool("demo".into(), false).unwrap_err().to_string();
+        assert!(e.contains("not approved"), "{e}");
+        approve_only(&ds);
+        std::fs::create_dir_all(demo_store(root.path()).parent().unwrap()).unwrap();
+        std::fs::write(demo_store(root.path()), "synced").unwrap();
+
+        assert!(ds.setup_plan("demo".into()).unwrap().choices.is_empty());
+        let rep = ds.setup_tool("demo".into(), false).unwrap();
+        assert_eq!(rep[0].action, "linked");
+        assert_eq!(std::fs::read_to_string(root.path().join("demo.conf")).unwrap(), "synced");
+        let tool = &ds.tools().unwrap()[0];
+        assert!(tool.enabled);
+        assert_eq!(tool.entries[0].status, "linked");
+    }
+
+    /// A config only this Mac has is adopted; an identical one needs no choice.
+    #[test]
+    fn setup_adopts_local_only_and_skips_same_content() {
+        let (root, ds) = second_mac("setup-local");
+        approve_only(&ds);
+        std::fs::write(root.path().join("demo.conf"), "local").unwrap();
+        assert_eq!(ds.setup_tool("demo".into(), false).unwrap()[0].action, "adopted");
+        assert_eq!(std::fs::read_to_string(demo_store(root.path())).unwrap(), "local");
+
+        let (root, ds) = second_mac("setup-same");
+        approve_only(&ds);
+        std::fs::create_dir_all(demo_store(root.path()).parent().unwrap()).unwrap();
+        std::fs::write(demo_store(root.path()), "same").unwrap();
+        std::fs::write(root.path().join("demo.conf"), "same").unwrap();
+        assert!(ds.setup_plan("demo".into()).unwrap().choices.is_empty());
+    }
+
+    /// When both sides differ the plan asks, and `keep_local` picks the winner;
+    /// the loser is backed up either way.
+    #[test]
+    fn setup_choice_keeps_either_side() {
+        for keep_local in [true, false] {
+            let (root, ds) = second_mac(&format!("setup-choice-{keep_local}"));
+            approve_only(&ds);
+            std::fs::create_dir_all(demo_store(root.path()).parent().unwrap()).unwrap();
+            std::fs::write(demo_store(root.path()), "synced").unwrap();
+            std::fs::write(root.path().join("demo.conf"), "local").unwrap();
+
+            let plan = ds.setup_plan("demo".into()).unwrap();
+            assert!(plan.installed);
+            assert_eq!(plan.choices.len(), 1);
+            assert!(plan.choices[0].live.ends_with("demo.conf"));
+
+            ds.setup_tool("demo".into(), keep_local).unwrap();
+            let want = if keep_local { "local" } else { "synced" };
+            assert_eq!(std::fs::read_to_string(root.path().join("demo.conf")).unwrap(), want);
+            assert_eq!(std::fs::read_to_string(demo_store(root.path())).unwrap(), want);
+            let backup_dir = if keep_local { demo_store(root.path()).parent().unwrap().to_path_buf() } else { root.path().to_path_buf() };
+            let backups = std::fs::read_dir(backup_dir)
+                .unwrap()
+                .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains(".dotsync-bak-"))
+                .count();
+            assert_eq!(backups, 1, "keep_local={keep_local}");
+        }
     }
 }
