@@ -1,0 +1,263 @@
+# dotsync
+
+<img src="macos/Assets/logo.svg" alt="dotsync logo" width="96">
+
+dotsync keeps the same tools and their configs on every Mac. A menu bar app and a CLI share one Rust core. The core installs a tool (Homebrew or a script), adopts the config you already have, and syncs it two ways.
+
+Live config paths are symlinked into a store dotsync owns. Apps that break on symlinks (Numi, for example) use a copy instead. The store syncs to one folder, one S3-compatible bucket, or both. On a conflict, that one file pauses until you pick a side. Everything else keeps syncing.
+
+## Setup
+
+Rust (for the core and CLI) and Xcode (for the menu bar app). XcodeGen generates the Xcode project (`brew install xcodegen` if you do not have it).
+
+The app is not sandboxed. It needs your home directory and Homebrew. Secrets (S3 keys) go in the macOS Keychain under the service name `dotsync`. Nothing secret is written into `config.toml`.
+
+Data lives under your home directory:
+
+| Path | What |
+| --- | --- |
+| `~/Library/Application Support/dotsync/store/<tool>/` | The config store. Live paths point here. |
+| `~/Library/Application Support/dotsync/store/_templates/` | Tool templates. These sync with the store. |
+| `~/Library/Application Support/dotsync/config.toml` | Machine name, enabled tools, intervals, targets. |
+| `~/Library/Application Support/dotsync/approved-templates.json` | Templates this Mac has approved. Never synced. |
+| `~/Library/Application Support/dotsync/state.db` | Last-synced hash of each file, per target. |
+| `~/Library/Logs/dotsync/sync.log` | JSON log lines, rotated by size. |
+
+The CLI and the app accept an alternate root so tests never touch the real home. The CLI uses `--root`. The app uses the `DOTSYNC_ROOT` environment variable.
+
+## Build
+
+From `dotsync/`:
+
+```bash
+./build.sh           # Debug
+./build.sh Release
+```
+
+That builds the CLI and the menu bar app, then prints the paths. Debug lands at `target/debug/dotsync` and `macos/build/Debug/Dotsync.app`. Release uses `target/release/dotsync` and `macos/build/Release/Dotsync.app`.
+
+`cargo build --workspace` builds the CLI and the core without the app. `macos/build.sh` builds only the app.
+
+## Test
+
+```bash
+cargo test --workspace
+cargo clippy --workspace -- -D warnings
+```
+
+App view-model tests, from `dotsync/macos/`:
+
+```bash
+xcodebuild -project Dotsync.xcodeproj -scheme Dotsync -derivedDataPath build test CODE_SIGN_IDENTITY="-"
+```
+
+`./build.sh` regenerates the Xcode project first. Run it once if `Dotsync.xcodeproj` is missing.
+
+An S3 integration test runs only when `DOTSYNC_TEST_S3_*` environment variables are set. Without them it is skipped.
+
+## Config
+
+`config.toml` holds non-secret settings. A missing `machine_name` is an error. Sync intervals default to a 300 second poll and a 10 second debounce. The app's Schedule settings show the poll in minutes and store it as seconds.
+
+There can be one `s3` target and one `folder` target. Adding a second of the same kind fails; edit the existing one instead (in the app, or by re-running `dotsync target add` with the same id). When editing an S3 target in the app, leave the keys blank to keep the ones in the Keychain.
+
+```toml
+machine_name = "studio"
+enabled_tools = ["zed", "ghostty", "zsh"]
+
+[sync]
+poll_interval_secs = 300
+debounce_secs = 10
+
+[[targets]]
+type = "folder"
+id = "drive"
+path = "~/My Drive/Backup/dotsync"
+
+[[targets]]
+type = "s3"
+id = "r2"
+endpoint = "https://ACCOUNT.r2.cloudflarestorage.com"
+region = "auto"
+bucket = "dotsync"
+prefix = "configs"
+path_style = true
+```
+
+S3 access keys are not in this file. The app saves them to the Keychain when you add a target. The CLI reads the secret from `DOTSYNC_SECRET_KEY`.
+
+`~` in a folder path is expanded. A leading `$HOME` is expanded the same way.
+
+## Templates
+
+One TOML file per tool, in the templates folder (and shipped as examples in `templates/`). Adding a tool is dropping in a file. No code change.
+
+```toml
+# name         unique tool name
+# store_folder optional store folder name (default: name), unique across tools
+# [install]    method = brew_cask | brew_formula (with name) | script (command, env) | none
+# [check]      how to detect it is installed: app, path, or command
+# [[config]]   live = path on this Mac (~ ok); store = path inside store/<store_folder>/
+#              strategy = "link" (default, symlink) or "copy"
+#              kind = "file" | "dir" (optional, inferred)
+#              import_from = filename in an old backup folder, used by import
+
+name = "ghostty"
+description = "Ghostty terminal config"
+
+[install]
+method = "brew_cask"
+name = "ghostty"
+
+[check]
+app = "/Applications/Ghostty.app"
+
+[[config]]
+live = "~/Library/Application Support/com.mitchellh.ghostty/config"
+store = "config"
+kind = "file"
+import_from = "ghostty.cfg"
+```
+
+`strategy = "copy"` is for apps that rewrite their own file and would break a symlink. Numi's preferences plist is the shipped example.
+
+A script install can set environment variables. The zsh template runs the Oh My Zsh installer with `RUNZSH=no`, `CHSH=no`, and `KEEP_ZSHRC=yes`.
+
+Store paths must be relative, unique per tool, and must not escape the store with `..`.
+
+### Separate setups for the same app
+
+`store_folder` lets two templates manage the same live path with separate synced copies. For example, `zed-work` (`store_folder = "zed-work"`) and `zed-personal` (`store_folder = "zed-personal"`) can both point at `~/.config/zed/settings.json`. Turn on `zed-work` on your work Mac and `zed-personal` on your personal Mac. Both folders sync to every Mac, but each Mac only links the one it has enabled. dotsync refuses to enable two tools that share a live path on the same Mac, and a new tool that would clash is saved switched off. The wizard has an optional "Store folder" field for this.
+
+You can also add a tool from Settings > Tools, using the "Add tool..." button that opens a wizard. Pick an app from /Applications, ~/Applications, or your Homebrew casks and formulae (or type one in), and the pick fills in the name, install method, and installed check. Then set the install method and check, tick any suggested config paths that exist on this Mac or add your own, and choose link or copy for each (preference plists default to copy). Save stays disabled until the exact TOML validates, and saving writes `<name>.toml` to the templates folder, enables the tool, and never overwrites an existing template. After saving, "Adopt now" shows a dry run first and only moves the live files into the store once you confirm. The wizard doesn't set `import_from`, so add that by hand if you need it.
+
+Each tool in Settings > Tools also has **Edit** and **Delete**. Edit opens the same wizard filled in from the current template, and saving rewrites it as `<name>.toml` (any comments in the old file are lost, but `import_from` values are kept). If you remove a path that was linked, dotsync turns that symlink back into a real file first. Changing a tool's store folder (or renaming a tool that has none) moves the old folder to the new one and relinks its files on this Mac. Your other Macs get the new template through sync, but you need to use "Use synced" there (`dotsync link` on the CLI) to repoint their symlinks. Delete removes only the template, which also syncs to every Mac. Live files, symlinks, and the `store/<name>/` data are left alone.
+
+## Template approval
+
+Templates sync between your Macs, so anyone who can write to a sync target can change one. A template can run shell commands (a `script` install or a `command` check) and decides which paths get linked. So each Mac only acts on templates it has approved.
+
+- A template that's new on this Mac, or whose content changed (for example, edited on another Mac), shows as **needs review**. Until you approve it, dotsync runs none of its commands and won't install, adopt, link, or copy it. Its synced files still sync as data.
+- Review it from the menu bar or Settings > Tools. The review lists every command it can run, every path it touches, and the full template. Approving records a hash of exactly that content in `approved-templates.json`.
+- Templates you create or edit in the wizard on this Mac are approved automatically.
+- On the first run of a version with approval, the templates already on that Mac are approved, since they were already in use.
+
+CLI equivalent:
+
+```bash
+dotsync review zed            # prints what it runs and links, plus the approve command
+dotsync approve zed <hash>    # the hash from review; refused if the template changed since
+```
+
+## Adding a tool
+
+1. Copy `templates/ghostty.toml` to a new name.
+2. Set `name`, the install method, a check, and each live path.
+3. Put the file in `~/Library/Application Support/dotsync/store/_templates/` (Settings, Tools, Open templates folder), or keep it in the repo's `templates/` and copy it there. A file added by hand needs approving once (see Template approval).
+4. Enable the tool in Settings. The menu bar then shows only the actions that apply: **Install**, **Adopt** (move this Mac's existing config into dotsync), or **Use synced** (replace this Mac's config with the synced copy, backing up the old one; this is `dotsync link` on the CLI). A tool that's fully in place shows no buttons.
+
+## Menu bar and conflicts
+
+The popover's Sync card only appears once a target is set up. Each target has its own Sync button, and Sync all and Pause sit in the card header (Sync all shows when both a folder and an S3 target exist).
+
+The Conflicts window groups conflicts by tool. Each file shows this Mac's version and the other Mac's side by side, marks the newer one, and has a "Show differences" diff for text files under 256 KB. A tool with several conflicts gets "Keep all" buttons for either side.
+
+## Icon
+
+The app icon, popover logo, and menu bar template image are drawn by `scripts/make-icon.swift` (no extra tools needed). `macos/Assets/logo.svg` is the same mark as an SVG. To regenerate the PNGs:
+
+```bash
+swift scripts/make-icon.swift macos/Dotsync/Assets.xcassets
+```
+
+`import` seeds the store once from an existing backup folder, matching each entry's `import_from` name.
+
+## S3-compatible storage
+
+Any target that speaks the S3 API works. Path-style addressing is a checkbox in Settings and `--path-style` on the CLI. The app has a Test connection button. The CLI equivalent is `dotsync target test <id>`.
+
+Cloudflare R2. Path-style, region `auto`:
+
+```bash
+export DOTSYNC_SECRET_KEY="your-secret"
+dotsync target add s3 r2 \
+  --endpoint "https://ACCOUNT_ID.r2.cloudflarestorage.com" \
+  --region auto \
+  --bucket dotsync \
+  --prefix configs \
+  --path-style \
+  --access-key "your-access-key"
+```
+
+MinIO on localhost. Path-style:
+
+```bash
+export DOTSYNC_SECRET_KEY="your-secret"
+dotsync target add s3 minio \
+  --endpoint "http://127.0.0.1:9000" \
+  --region us-east-1 \
+  --bucket dotsync \
+  --path-style \
+  --access-key "your-access-key"
+```
+
+Backblaze B2. Virtual-host style, so leave path-style off. Use the region in the endpoint:
+
+```bash
+export DOTSYNC_SECRET_KEY="your-secret"
+dotsync target add s3 b2 \
+  --endpoint "https://s3.us-west-004.backblazeb2.com" \
+  --region us-west-004 \
+  --bucket dotsync \
+  --prefix configs \
+  --access-key "your-key-id"
+```
+
+A folder target needs no credentials:
+
+```bash
+dotsync target add folder drive "$HOME/My Drive/Backup/dotsync"
+```
+
+## CLI
+
+`cargo run -p dotsync-cli --` or the built `dotsync` binary. `--root DIR` puts every dotsync file under that directory instead of your home. `--dry-run` on the state-changing commands prints what would happen and changes nothing.
+
+```text
+dotsync install [--dry-run] [TOOL]
+dotsync link [--dry-run] [TOOL]
+dotsync adopt TOOL [--force] [--dry-run]
+dotsync unlink [--dry-run] [TOOL]
+dotsync import FOLDER [--dry-run]
+dotsync status
+dotsync sync
+dotsync conflicts
+dotsync resolve TARGET PATH --keep local|remote|both
+dotsync logs [--limit N] [--level info|warn|error]
+dotsync target add folder ID PATH
+dotsync target add s3 ID --endpoint URL --region R --bucket B --access-key KEY [--prefix P] [--path-style]
+dotsync target test ID
+dotsync target list
+dotsync target remove ID
+```
+
+`target add s3` reads the secret key from `DOTSYNC_SECRET_KEY`.
+
+`adopt` moves the live file into the store and links it back. If the live path is already a symlink somewhere else (an old backup folder, say), adopt follows it, copies what it points at into the store, and repoints the live path at the store. The old target is left untouched. A symlink that points at nothing, or into the dotsync store, is refused. It refuses when the store already has that file, unless you pass `--force` (the existing store file is backed up first). `link` renames a real file that is in the way to `*.dotsync-bak-<timestamp>` and does not delete it. `unlink` leaves a real copy behind.
+
+## App
+
+The menu bar icon follows the engine: a check when idle, the sync arrows while a pass runs, a pause mark when paused, an exclamation circle on error, and a triangle when a file is in conflict.
+
+The popover shows the last sync time, one line per target, Sync now, and Pause or Resume. Each tool is a card with its install and link state and Install, Link, and Adopt. If Homebrew is missing, a banner offers to open Terminal with the official installer. Dotsync does not run that installer itself, because it needs an interactive sudo.
+
+Settings has four sections:
+
+- **Sync Targets.** Cloud storage (S3 endpoint, region, bucket, folder in bucket, path-style, and keys saved to the Keychain) and synced folders (a folder that iCloud Drive, Google Drive, Dropbox, or similar already syncs). Test connection reports success or the error.
+- **Schedule.** How often to check other Macs (default 300 seconds) and how long to wait after a local edit (default 10 seconds).
+- **Tools.** Add, edit, delete, enable or disable a template, open the templates folder, import an existing backup folder.
+- **General.** Machine name, and launch at login.
+
+The app lives in the menu bar only. While Settings, Logs, or Conflicts is open it also shows in the Dock and Cmd+Tab, and drops back out when the last window closes.
+
+Logs lists recent sync events with an Info, Warn, or Error filter. Conflicts shows both versions of a file (machine, time, size) and Keep local, Keep remote, or Keep both. Keep both leaves the local file in place and saves the remote copy beside it as `.conflict-<machine>-<timestamp>`.

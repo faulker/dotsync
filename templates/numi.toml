@@ -1,0 +1,25 @@
+# dotsync tool template. One file per tool; drop a new *.toml here to add a tool.
+#   name         unique tool name (store folder: store/<name>/)
+#   [install]    method = brew_cask | brew_formula (with name) | script (command, env) | none
+#   [check]      how to detect it is installed: app = "<bundle>", path = "<path>" or command = "<sh>"
+#   [[config]]   live = path on this Mac (~ ok); store = path inside store/<name>/
+#                strategy = "link" (default, symlink) or "copy"
+#                kind = "file" | "dir" (optional, inferred); import_from = name in an old backup folder
+
+name = "numi"
+description = "Numi calculator preferences"
+
+[install]
+method = "brew_cask"
+name = "numi"
+
+[check]
+app = "/Applications/Numi.app"
+
+# Preferences plists are owned by cfprefsd, which caches them and rewrites the
+# file, so a symlink would break. Use copy, never link, for this entry.
+[[config]]
+live = "~/Library/Preferences/com.dmitrynikolaev.numi.plist"
+store = "com.dmitrynikolaev.numi.plist"
+strategy = "copy"
+kind = "file"

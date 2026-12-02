@@ -1,0 +1,1176 @@
+//! The `Dotsync` object: the single entry point used by the CLI and (over
+//! UniFFI) the macOS app. It owns paths, config, templates, the Keychain and
+//! the sync engine, and exposes FFI-friendly types only.
+
+use crate::approval::{self, Approvals};
+use crate::config::TargetConfig;
+use crate::install::{find_brew_real, install_all, install_homebrew_command, is_installed, InstallOutcome, RealRunner};
+use crate::keychain::Keychain;
+use crate::link::{self, EntryStatus, ImportAction, LinkAction};
+use crate::log::{LogEvent, LogLevel};
+use crate::sync::{start_watching, Conflict, ConflictVersions, EngineStatus, Resolution, SyncEngine, SyncObserver, WatchHandle, WatchOptions};
+use crate::target::{self, S3Secrets, Target};
+use crate::template::{check_enabled_clashes, enabled, load_templates, Check, Strategy, Tool};
+use crate::wizard::{self, AppCandidate, PathSuggestion, ToolDraft};
+use crate::{Config, Paths};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// The one error type surfaced over FFI; carries a human-readable message.
+#[derive(Debug, thiserror::Error)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Error))]
+pub enum DotsyncError {
+    /// Any failure, with a message ready to show to the user.
+    #[error("{message}")]
+    Message {
+        /// What went wrong and, where possible, how to fix it.
+        message: String,
+    },
+}
+
+impl From<crate::Error> for DotsyncError {
+    /// Wraps a core error's display text.
+    fn from(e: crate::Error) -> Self {
+        DotsyncError::Message { message: e.to_string() }
+    }
+}
+
+/// Builds a `DotsyncError` from a message.
+fn fail(message: impl Into<String>) -> DotsyncError {
+    DotsyncError::Message { message: message.into() }
+}
+
+/// One managed path of a tool and its on-disk status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct EntryInfo {
+    /// Expanded live path.
+    pub live: String,
+    /// Store path.
+    pub store: String,
+    /// "link" or "copy".
+    pub strategy: String,
+    /// linked, copied, missing_store, missing_live, conflict, wrong_target, drifted, stale or error: <msg>.
+    pub status: String,
+}
+
+/// A tool from the templates with its install and link state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ToolInfo {
+    /// Tool name.
+    pub name: String,
+    /// Template description, empty when none.
+    pub description: String,
+    /// Whether this Mac approved the template's current content. Unapproved
+    /// tools run no commands and are not installed, linked or adopted.
+    pub approved: bool,
+    /// Folder inside the store (the tool name unless the template sets one).
+    pub store_folder: String,
+    /// Whether the tool is enabled in the config.
+    pub enabled: bool,
+    /// Whether the tool is installed (false when the check fails).
+    pub installed: bool,
+    /// brew_cask, brew_formula, script or none.
+    pub install_method: String,
+    /// Managed paths.
+    pub entries: Vec<EntryInfo>,
+}
+
+/// Result of installing one tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct InstallReport {
+    /// Tool name.
+    pub tool: String,
+    /// already_installed, installed, would_install, failed or brew_missing.
+    pub outcome: String,
+    /// Command, error message or instructions; empty when not needed.
+    pub detail: String,
+}
+
+/// Result of a link, adopt, unlink or import step for one path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct LinkReport {
+    /// Tool name.
+    pub tool: String,
+    /// Live path (import: the source path).
+    pub live: String,
+    /// Snake-case action, or "error".
+    pub action: String,
+    /// Backup path, old link target, store path or error message.
+    pub detail: String,
+}
+
+/// What a template would do, for review before approving it on this Mac.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct TemplateReview {
+    /// Tool name.
+    pub name: String,
+    /// The exact template text being approved.
+    pub text: String,
+    /// Hash of `text`; pass it back to `approve_template`.
+    pub hash: String,
+    /// Whether this content is already approved.
+    pub approved: bool,
+    /// Shell commands and package installs the template can run.
+    pub commands: Vec<String>,
+    /// Paths on this Mac the template would link or copy.
+    pub live_paths: Vec<String>,
+}
+
+/// A configured sync target without its secrets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct TargetInfo {
+    /// Target id.
+    pub id: String,
+    /// "s3" or "folder".
+    pub kind: String,
+    /// S3 endpoint (empty for folders).
+    pub endpoint: String,
+    /// S3 region (empty for folders).
+    pub region: String,
+    /// S3 bucket (empty for folders).
+    pub bucket: String,
+    /// S3 key prefix (empty for folders).
+    pub prefix: String,
+    /// S3 path-style addressing.
+    pub path_style: bool,
+    /// Folder path (empty for S3).
+    pub path: String,
+    /// S3: whether credentials are saved in the Keychain. Folders: true.
+    pub has_secret: bool,
+}
+
+/// User-editable settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct Settings {
+    /// Name of this machine (recorded in manifests and conflict copies).
+    pub machine_name: String,
+    /// Seconds between remote polls.
+    pub poll_interval_secs: u64,
+    /// Quiet period after a file change before syncing.
+    pub debounce_secs: u64,
+}
+
+/// Mutable state behind the object's mutex.
+struct Inner {
+    config: Config,
+    tools: Vec<Tool>,
+    engine: Option<Arc<SyncEngine>>,
+    watch: Option<WatchHandle>,
+    observer: Option<Arc<dyn SyncObserver>>,
+    paused: bool,
+    approvals: Approvals,
+}
+
+/// Enabled tools whose current content this Mac approved: the only tools
+/// dotsync runs commands for or touches live paths of.
+fn active(inner: &Inner) -> Vec<&Tool> {
+    enabled(&inner.tools, &inner.config).into_iter().filter(|t| inner.approvals.is_approved(t)).collect()
+}
+
+/// The dotsync application object.
+#[cfg_attr(feature = "ffi", derive(uniffi::Object))]
+pub struct Dotsync {
+    paths: Paths,
+    keychain: Keychain,
+    inner: Mutex<Inner>,
+}
+
+/// Locks the state, turning poisoning into an error.
+fn lock(m: &Mutex<Inner>) -> Result<MutexGuard<'_, Inner>, DotsyncError> {
+    m.lock().map_err(|_| fail("internal state lock poisoned"))
+}
+
+/// Snake-case name of an entry status.
+fn status_name(s: EntryStatus) -> &'static str {
+    match s {
+        EntryStatus::Linked => "linked",
+        EntryStatus::Copied => "copied",
+        EntryStatus::MissingStore => "missing_store",
+        EntryStatus::MissingLive => "missing_live",
+        EntryStatus::Conflict => "conflict",
+        EntryStatus::WrongTarget => "wrong_target",
+        EntryStatus::Drifted => "drifted",
+        EntryStatus::Stale => "stale",
+    }
+}
+
+/// Snake-case name of a link action.
+fn action_name(a: &LinkAction) -> &'static str {
+    match a {
+        LinkAction::AlreadyLinked => "already_linked",
+        LinkAction::Linked => "linked",
+        LinkAction::ReplacedSymlink => "replaced_symlink",
+        LinkAction::CopiedToLive => "copied_to_live",
+        LinkAction::InSync => "in_sync",
+        LinkAction::MissingStore => "missing_store",
+        LinkAction::Adopted => "adopted",
+        LinkAction::Unlinked => "unlinked",
+        LinkAction::NotLinked => "not_linked",
+    }
+}
+
+/// Converts a link outcome into a report.
+fn link_report(o: &link::LinkOutcome) -> LinkReport {
+    let detail = [&o.live_backup, &o.store_backup, &o.old_target]
+        .iter()
+        .find_map(|p| p.as_ref())
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    LinkReport { tool: o.tool.clone(), live: o.live.display().to_string(), action: action_name(&o.action).into(), detail }
+}
+
+/// Builds an error report for one entry.
+fn error_report(tool: &Tool, live: &str, e: &crate::Error) -> LinkReport {
+    LinkReport { tool: tool.name.clone(), live: live.to_string(), action: "error".into(), detail: e.to_string() }
+}
+
+/// Install method name for a tool.
+fn method_name(tool: &Tool) -> &'static str {
+    use crate::template::InstallSpec;
+    match tool.install {
+        InstallSpec::BrewCask { .. } => "brew_cask",
+        InstallSpec::BrewFormula { .. } => "brew_formula",
+        InstallSpec::Script { .. } => "script",
+        InstallSpec::None => "none",
+    }
+}
+
+impl Dotsync {
+    /// Builds the object from paths and a keychain: loads (or defaults) the
+    /// config and the templates, creating the templates folder if needed.
+    fn build(paths: Paths, keychain: Keychain) -> Result<Arc<Self>, DotsyncError> {
+        let config = Config::load_or_default(&paths.config_file)?;
+        std::fs::create_dir_all(&paths.templates_dir)
+            .map_err(|source| crate::Error::Io { path: paths.templates_dir.clone(), source })?;
+        let tools = load_templates(&paths.templates_dir)?;
+        let approvals = match Approvals::load(&paths.approvals)? {
+            Some(a) => a,
+            None => {
+                // First run with approvals: trust the templates already on this Mac
+                // (they were in use before). Anything arriving later needs review.
+                let mut a = Approvals::default();
+                for t in &tools {
+                    a.approve(t)?;
+                }
+                a.save(&paths.approvals)?;
+                a
+            }
+        };
+        let inner = Inner { config, tools, engine: None, watch: None, observer: None, paused: false, approvals };
+        Ok(Arc::new(Dotsync { paths, keychain, inner: Mutex::new(inner) }))
+    }
+
+    /// Saves the config file.
+    fn save(&self, inner: &Inner) -> Result<(), DotsyncError> {
+        Ok(inner.config.save(&self.paths.config_file)?)
+    }
+
+    /// Reads a target's S3 secrets from the Keychain (None when absent).
+    fn secrets(&self, id: &str) -> Result<Option<S3Secrets>, DotsyncError> {
+        Ok(self.keychain.get(id)?.map(|s| {
+            let (access_key, secret_key) = s.split_once('\n').unwrap_or((s.as_str(), ""));
+            S3Secrets { access_key: access_key.to_string(), secret_key: secret_key.to_string() }
+        }))
+    }
+
+    /// Builds the target for one config entry.
+    fn make_target(&self, cfg: &TargetConfig) -> Result<Box<dyn Target>, DotsyncError> {
+        let secrets = match cfg {
+            TargetConfig::S3 { id, .. } => self.secrets(id)?,
+            TargetConfig::Folder { .. } => None,
+        };
+        Ok(target::from_config(cfg, secrets.as_ref())?)
+    }
+
+    /// Builds the engine from the current config, with the copy-back hook and
+    /// the live paths of copy entries as extra watch paths.
+    fn build_engine(&self, inner: &Inner) -> Result<Arc<SyncEngine>, DotsyncError> {
+        check_enabled_clashes(&inner.tools, &inner.config)?;
+        let targets = inner.config.targets.iter().map(|t| self.make_target(t)).collect::<Result<Vec<_>, _>>()?;
+        let active: Vec<Tool> = active(inner).into_iter().cloned().collect();
+        let mut watch_paths = Vec::new();
+        for tool in &active {
+            for entry in tool.config.iter().filter(|e| e.strategy == Strategy::Copy) {
+                watch_paths.push(link::entry_paths(&self.paths, tool, entry)?.0);
+            }
+        }
+        let paths = self.paths.clone();
+        let hook: crate::sync::PreSyncHook = Box::new(move || {
+            for tool in &active {
+                for entry in &tool.config {
+                    link::copy_back(&paths, tool, entry)?;
+                }
+            }
+            Ok(())
+        });
+        let engine = SyncEngine::new(self.paths.clone(), &inner.config, targets, inner.observer.clone())?
+            .with_extra_watch_paths(watch_paths)
+            .with_pre_sync(hook);
+        let engine = Arc::new(engine);
+        if inner.paused {
+            engine.pause()?;
+        }
+        Ok(engine)
+    }
+
+    /// Starts the watcher for `engine` using the configured timings.
+    fn spawn_watch(inner: &Inner, engine: &Arc<SyncEngine>) -> Result<WatchHandle, DotsyncError> {
+        Ok(start_watching(engine.clone(), WatchOptions::from_config(&inner.config.sync))?)
+    }
+
+    /// Rebuilds the engine after a config change, restarting the watcher if
+    /// one was running.
+    fn rebuild(&self, inner: &mut Inner) -> Result<(), DotsyncError> {
+        let was_watching = inner.watch.is_some();
+        if let Some(mut w) = inner.watch.take() {
+            w.stop()?;
+        }
+        let engine = self.build_engine(inner)?;
+        if was_watching {
+            inner.watch = Some(Self::spawn_watch(inner, &engine)?);
+        }
+        inner.engine = Some(engine);
+        Ok(())
+    }
+
+    /// Returns the engine, building it on first use.
+    fn engine(&self) -> Result<Arc<SyncEngine>, DotsyncError> {
+        let mut inner = lock(&self.inner)?;
+        if inner.engine.is_none() {
+            inner.engine = Some(self.build_engine(&inner)?);
+        }
+        inner.engine.clone().ok_or_else(|| fail("engine unavailable"))
+    }
+
+    /// Runs `f` over each (tool, entry) of the selected enabled tools and
+    /// collects reports; per-entry errors become "error" reports.
+    fn each_entry(
+        &self,
+        tool: Option<String>,
+        f: impl Fn(&Paths, &Tool, &crate::template::ConfigEntry) -> crate::Result<link::LinkOutcome>,
+    ) -> Result<Vec<LinkReport>, DotsyncError> {
+        let inner = lock(&self.inner)?;
+        let selected = self.select(&inner, tool.as_deref())?;
+        let mut out = Vec::new();
+        for t in selected {
+            for e in &t.config {
+                out.push(match f(&self.paths, t, e) {
+                    Ok(o) => link_report(&o),
+                    Err(err) => error_report(t, &e.live, &err),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Enabled tools, narrowed to `name` when given (error when unknown).
+    fn select<'a>(&self, inner: &'a Inner, name: Option<&str>) -> Result<Vec<&'a Tool>, DotsyncError> {
+        let on = enabled(&inner.tools, &inner.config);
+        match name {
+            None => Ok(active(inner)),
+            Some(n) => {
+                let found: Vec<&Tool> = on.into_iter().filter(|t| t.name == n).collect();
+                if found.is_empty() {
+                    return Err(fail(format!("no enabled tool named {n:?}; run `dotsync status` to list tools")));
+                }
+                if found.iter().any(|t| !inner.approvals.is_approved(t)) {
+                    return Err(fail(format!(
+                        "tool {n:?} is new or changed and not approved on this Mac; review it in Settings > Tools or run `dotsync review {n}`"
+                    )));
+                }
+                Ok(found)
+            }
+        }
+    }
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl Dotsync {
+    /// Opens dotsync. `root` None uses the real home; Some puts everything
+    /// under that directory (tests, `--root`). Uses the production Keychain.
+    #[cfg_attr(feature = "ffi", uniffi::constructor)]
+    pub fn new(root: Option<String>) -> Result<Arc<Self>, DotsyncError> {
+        Self::with_keychain(root, "dotsync".to_string())
+    }
+
+    /// Like [`Dotsync::new`] but with a custom Keychain service (tests).
+    #[cfg_attr(feature = "ffi", uniffi::constructor)]
+    pub fn with_keychain(root: Option<String>, keychain_service: String) -> Result<Arc<Self>, DotsyncError> {
+        let paths = match root {
+            Some(r) => Paths::with_root(Path::new(&r)),
+            None => Paths::from_env()?,
+        };
+        Self::build(paths, Keychain::with_service(&keychain_service))
+    }
+
+    /// Every template tool with install and per-entry link status.
+    pub fn tools(&self) -> Result<Vec<ToolInfo>, DotsyncError> {
+        let inner = lock(&self.inner)?;
+        let brew = find_brew_real();
+        let on: Vec<&str> = enabled(&inner.tools, &inner.config).iter().map(|t| t.name.as_str()).collect();
+        Ok(inner
+            .tools
+            .iter()
+            .map(|t| ToolInfo {
+                name: t.name.clone(),
+                description: t.description.clone().unwrap_or_default(),
+                approved: inner.approvals.is_approved(t),
+                store_folder: t.store_folder().to_string(),
+                enabled: on.contains(&t.name.as_str()),
+                // A command check runs a shell command, so only for approved templates.
+                installed: (inner.approvals.is_approved(t) || !matches!(t.check, Some(Check::Command { .. })))
+                    && is_installed(t, &RealRunner, brew.as_deref(), &self.paths.home).unwrap_or(false),
+                install_method: method_name(t).into(),
+                entries: t
+                    .config
+                    .iter()
+                    .map(|e| {
+                        let live = link::entry_paths(&self.paths, t, e).map(|(l, s)| (l.display().to_string(), s.display().to_string()));
+                        let (live, store) = live.unwrap_or_else(|_| (e.live.clone(), e.store.clone()));
+                        let status = match link::status(&self.paths, t, e) {
+                            Ok(s) => status_name(s).to_string(),
+                            Err(err) => format!("error: {err}"),
+                        };
+                        let strategy = if e.strategy == Strategy::Copy { "copy" } else { "link" };
+                        EntryInfo { live, store, strategy: strategy.into(), status }
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
+
+    /// Whether Homebrew is installed.
+    pub fn brew_available(&self) -> bool {
+        find_brew_real().is_some()
+    }
+
+    /// The official Homebrew install command (shown to the user, never run).
+    pub fn install_homebrew_command(&self) -> String {
+        install_homebrew_command()
+    }
+
+    /// Installs missing tools (all enabled, or just `tool`). Dry run runs nothing.
+    pub fn install(&self, tool: Option<String>, dry_run: bool) -> Result<Vec<InstallReport>, DotsyncError> {
+        let inner = lock(&self.inner)?;
+        let selected = self.select(&inner, tool.as_deref())?;
+        let brew = find_brew_real();
+        let results = install_all(&selected, &RealRunner, brew.as_deref(), &self.paths.home, dry_run);
+        Ok(results
+            .into_iter()
+            .map(|r| {
+                let (outcome, detail) = match r.outcome {
+                    InstallOutcome::AlreadyInstalled => ("already_installed", String::new()),
+                    InstallOutcome::Installed => ("installed", String::new()),
+                    InstallOutcome::WouldInstall(cmd) => ("would_install", cmd),
+                    InstallOutcome::Failed(msg) => ("failed", msg),
+                    InstallOutcome::BrewMissing => ("brew_missing", install_homebrew_command()),
+                };
+                InstallReport { tool: r.tool, outcome: outcome.into(), detail }
+            })
+            .collect())
+    }
+
+    /// Links store entries into place for all enabled tools (or one).
+    pub fn link(&self, tool: Option<String>, dry_run: bool) -> Result<Vec<LinkReport>, DotsyncError> {
+        self.each_entry(tool, |p, t, e| link::link(p, t, e, dry_run))
+    }
+
+    /// Moves existing live files of `tool` into the store and links them back.
+    pub fn adopt(&self, tool: String, force: bool, dry_run: bool) -> Result<Vec<LinkReport>, DotsyncError> {
+        self.each_entry(Some(tool), |p, t, e| link::adopt(p, t, e, force, dry_run))
+    }
+
+    /// Replaces links with real copies for all enabled tools (or one).
+    pub fn unlink(&self, tool: Option<String>, dry_run: bool) -> Result<Vec<LinkReport>, DotsyncError> {
+        self.each_entry(tool, |p, t, e| link::unlink(p, t, e, dry_run))
+    }
+
+    /// Seeds the store from an existing backup folder (never overwrites).
+    pub fn import_folder(&self, folder: String, dry_run: bool) -> Result<Vec<LinkReport>, DotsyncError> {
+        let inner = lock(&self.inner)?;
+        let tools: Vec<Tool> = active(&inner).into_iter().cloned().collect();
+        let outcomes = link::import_folder(&self.paths, &tools, &crate::expand_tilde(&folder)?, dry_run)?;
+        Ok(outcomes
+            .into_iter()
+            .map(|o| LinkReport {
+                tool: o.tool,
+                live: o.source.display().to_string(),
+                action: match o.action {
+                    ImportAction::Imported => "imported",
+                    ImportAction::StoreExists => "store_exists",
+                    ImportAction::SourceMissing => "source_missing",
+                }
+                .into(),
+                detail: o.store.display().to_string(),
+            })
+            .collect())
+    }
+
+    /// Enables or disables a tool. At least one tool must stay enabled (an
+    /// empty list in the config means "all").
+    pub fn set_tool_enabled(&self, name: String, enabled_flag: bool) -> Result<(), DotsyncError> {
+        let mut inner = lock(&self.inner)?;
+        if !inner.tools.iter().any(|t| t.name == name) {
+            return Err(fail(format!("unknown tool {name:?}")));
+        }
+        let mut list: Vec<String> = if inner.config.enabled_tools.is_empty() {
+            inner.tools.iter().map(|t| t.name.clone()).collect()
+        } else {
+            inner.config.enabled_tools.clone()
+        };
+        list.retain(|n| *n != name);
+        if enabled_flag {
+            list.push(name);
+        }
+        if list.is_empty() {
+            return Err(fail("at least one tool must stay enabled"));
+        }
+        let mut next = inner.config.clone();
+        next.enabled_tools = list;
+        check_enabled_clashes(&inner.tools, &next)?;
+        inner.config = next;
+        self.save(&inner)?;
+        self.rebuild(&mut inner)
+    }
+
+    /// The folder holding tool template TOML files.
+    pub fn templates_dir(&self) -> String {
+        self.paths.templates_dir.display().to_string()
+    }
+
+    /// Re-reads the template folder (a dropped-in TOML appears as a tool).
+    pub fn reload_templates(&self) -> Result<(), DotsyncError> {
+        let tools = load_templates(&self.paths.templates_dir)?;
+        let mut inner = lock(&self.inner)?;
+        inner.tools = tools;
+        self.rebuild(&mut inner)
+    }
+
+    /// Validates a wizard draft with the same rules as `load_templates` (plus
+    /// no clash with a loaded tool or an existing `<name>.toml`) and returns
+    /// the TOML text that `save_template` would write.
+    pub fn preview_template(&self, draft: ToolDraft) -> Result<String, DotsyncError> {
+        let inner = lock(&self.inner)?;
+        Ok(wizard::check_draft(draft, &inner.tools, &self.paths.templates_dir, None)?.1)
+    }
+
+    /// Writes a validated draft to `<templates_dir>/<name>.toml` (never
+    /// overwriting), reloads templates and enables the tool. Returns the
+    /// written path. The file is removed again if the reload fails.
+    pub fn save_template(&self, draft: ToolDraft) -> Result<String, DotsyncError> {
+        let (tool, text, clashes) = {
+            let mut inner = lock(&self.inner)?;
+            let (tool, text) = wizard::check_draft(draft, &inner.tools, &self.paths.templates_dir, None)?;
+            let clashes = enabled(&inner.tools, &inner.config)
+                .iter()
+                .any(|t| t.config.iter().any(|e| tool.config.iter().any(|n| n.live == e.live)));
+            // "All enabled" would switch the new tool on too; pin today's list so it starts off.
+            if clashes && inner.config.enabled_tools.is_empty() {
+                inner.config.enabled_tools = inner.tools.iter().map(|t| t.name.clone()).collect();
+                self.save(&inner)?;
+            }
+            (tool, text, clashes)
+        };
+        // Written here, so it is the user's own: approve it on this Mac.
+        self.set_approval(&tool, None)?;
+        let path = wizard::write_new_template(&self.paths.templates_dir, &tool.name, &text)?;
+        if let Err(e) = self.reload_templates() {
+            let _ = std::fs::remove_file(&path);
+            let _ = self.reload_templates();
+            return Err(e);
+        }
+        // An empty enabled list already means "all enabled", new tools included.
+        // A tool sharing a live path with an enabled one is saved switched off.
+        let all_enabled = lock(&self.inner)?.config.enabled_tools.is_empty();
+        if !all_enabled && !clashes {
+            self.set_tool_enabled(tool.name, true)?;
+        }
+        Ok(path.display().to_string())
+    }
+
+    /// The editable draft of an existing tool (prefills the edit wizard).
+    pub fn tool_draft(&self, name: String) -> Result<ToolDraft, DotsyncError> {
+        let inner = lock(&self.inner)?;
+        let tool = inner.tools.iter().find(|t| t.name == name).ok_or_else(|| fail(format!("unknown tool {name:?}")))?;
+        Ok(ToolDraft::from(tool))
+    }
+
+    /// Like `preview_template`, but for an edit of tool `original`: the
+    /// original is left out of the clash checks and its file may be replaced.
+    pub fn preview_template_edit(&self, original: String, draft: ToolDraft) -> Result<String, DotsyncError> {
+        let inner = lock(&self.inner)?;
+        let file = wizard::find_template_file(&self.paths.templates_dir, &original)?;
+        Ok(wizard::check_draft(draft, &inner.tools, &self.paths.templates_dir, Some((&original, &file)))?.1)
+    }
+
+    /// Replaces tool `original` with `draft`. Keeps `import_from` by live
+    /// path, turns removed (or moved) linked entries back into real files,
+    /// moves `store/<old>` to `store/<new>` on a rename, relinks entries that
+    /// were linked, and carries the enabled flag over. Returns the written path.
+    pub fn update_template(&self, original: String, draft: ToolDraft) -> Result<String, DotsyncError> {
+        let dir = self.paths.templates_dir.clone();
+        let old_file = wizard::find_template_file(&dir, &original)?;
+        let old_text = std::fs::read_to_string(&old_file).map_err(|e| fail(format!("could not read {}: {e}", old_file.display())))?;
+        let (old_tool, mut tool) = {
+            let inner = lock(&self.inner)?;
+            let old = inner.tools.iter().find(|t| t.name == original).cloned().ok_or_else(|| fail(format!("unknown tool {original:?}")))?;
+            let (tool, _) = wizard::check_draft(draft, &inner.tools, &dir, Some((&original, &old_file)))?;
+            (old, tool)
+        };
+        for e in &mut tool.config {
+            e.import_from = old_tool.config.iter().find(|o| o.live == e.live).and_then(|o| o.import_from.clone());
+        }
+        let text = toml::to_string(&tool).map_err(|e| fail(format!("could not serialize template: {e}")))?;
+        let renamed = tool.name != old_tool.name;
+        let refolded = tool.store_folder() != old_tool.store_folder();
+        let old_store = self.paths.store_dir.join(old_tool.store_folder());
+        let new_store = self.paths.store_dir.join(tool.store_folder());
+        if refolded && new_store.exists() {
+            return Err(fail(format!("store folder {} already exists; pick another name", new_store.display())));
+        }
+
+        // Link entries that are symlinked now, keyed by live path.
+        let linked: Vec<&crate::template::ConfigEntry> = old_tool
+            .config
+            .iter()
+            .filter(|e| e.strategy == Strategy::Link && matches!(link::status(&self.paths, &old_tool, e), Ok(EntryStatus::Linked)))
+            .collect();
+        for e in &linked {
+            let kept = tool.config.iter().any(|n| n.live == e.live && n.strategy == Strategy::Link);
+            if !kept {
+                link::unlink(&self.paths, &old_tool, e, false)?;
+            }
+        }
+
+        self.set_approval(&tool, renamed.then_some(old_tool.name.as_str()))?;
+        let moved = refolded && old_store.exists();
+        if moved {
+            std::fs::rename(&old_store, &new_store).map_err(|e| fail(format!("could not move {} to {}: {e}", old_store.display(), new_store.display())))?;
+        }
+        let written = wizard::write_template_replacing(&dir, &tool.name, &text);
+        let written = match written {
+            Ok(p) => p,
+            Err(e) => {
+                if moved {
+                    let _ = std::fs::rename(&new_store, &old_store);
+                }
+                return Err(e);
+            }
+        };
+        if written != old_file {
+            let _ = std::fs::remove_file(&old_file);
+        }
+        if let Err(e) = self.reload_templates() {
+            if written != old_file {
+                let _ = std::fs::remove_file(&written);
+            }
+            let _ = std::fs::write(&old_file, &old_text);
+            if moved {
+                let _ = std::fs::rename(&new_store, &old_store);
+            }
+            let _ = self.reload_templates();
+            return Err(e);
+        }
+
+        // Repoint symlinks that were linked and are still listed.
+        for e in tool.config.iter().filter(|n| linked.iter().any(|o| o.live == n.live) && n.strategy == Strategy::Link) {
+            link::link(&self.paths, &tool, e, false)?;
+        }
+        if renamed {
+            let mut inner = lock(&self.inner)?;
+            if let Some(slot) = inner.config.enabled_tools.iter_mut().find(|n| **n == old_tool.name) {
+                *slot = tool.name.clone();
+                self.save(&inner)?;
+                self.rebuild(&mut inner)?;
+            }
+        }
+        Ok(written.display().to_string())
+    }
+
+    /// Deletes tool `name`'s template file only. Its live files, symlinks and
+    /// `store/<name>/` data are left as they are.
+    pub fn delete_template(&self, name: String) -> Result<(), DotsyncError> {
+        if !lock(&self.inner)?.tools.iter().any(|t| t.name == name) {
+            return Err(fail(format!("unknown tool {name:?}")));
+        }
+        let file = wizard::find_template_file(&self.paths.templates_dir, &name)?;
+        std::fs::remove_file(&file).map_err(|e| fail(format!("could not delete {}: {e}", file.display())))?;
+        {
+            let mut inner = lock(&self.inner)?;
+            inner.approvals.revoke(&name);
+            inner.approvals.save(&self.paths.approvals)?;
+        }
+        self.reload_templates()?;
+        let mut inner = lock(&self.inner)?;
+        // An empty list means "all enabled", so never empty it here.
+        if inner.config.enabled_tools.len() > 1 && inner.config.enabled_tools.contains(&name) {
+            inner.config.enabled_tools.retain(|n| *n != name);
+            self.save(&inner)?;
+            self.rebuild(&mut inner)?;
+        }
+        Ok(())
+    }
+
+    /// What tool `name`'s template would do on this Mac, for review. The
+    /// returned hash goes back to `approve_template`.
+    pub fn template_review(&self, name: String) -> Result<TemplateReview, DotsyncError> {
+        let inner = lock(&self.inner)?;
+        let tool = inner.tools.iter().find(|t| t.name == name).ok_or_else(|| fail(format!("unknown tool {name:?}")))?;
+        Ok(TemplateReview {
+            name: tool.name.clone(),
+            text: approval::canonical_text(tool)?,
+            hash: approval::template_hash(tool)?,
+            approved: inner.approvals.is_approved(tool),
+            commands: approval::commands(tool),
+            live_paths: tool.config.iter().map(|e| e.live.clone()).collect(),
+        })
+    }
+
+    /// Approves tool `name` on this Mac. `hash` must be the one from the
+    /// review the user saw, so a template that changed since is refused.
+    pub fn approve_template(&self, name: String, hash: String) -> Result<(), DotsyncError> {
+        let mut inner = lock(&self.inner)?;
+        let tool = inner.tools.iter().find(|t| t.name == name).cloned().ok_or_else(|| fail(format!("unknown tool {name:?}")))?;
+        if approval::template_hash(&tool)? != hash {
+            return Err(fail(format!("template {name:?} changed since it was reviewed; review it again")));
+        }
+        inner.approvals.approve(&tool)?;
+        inner.approvals.save(&self.paths.approvals)?;
+        self.rebuild(&mut inner)
+    }
+
+    /// Default store name for a live path (last component, leading dots
+    /// removed, `config` as a fallback). The UI makes it unique in a draft.
+    pub fn suggest_store_name(&self, live: String) -> String {
+        wizard::suggest_store_name(&live)
+    }
+
+    /// Lists installed apps (`*.app` bundles) and Homebrew casks/formulae as
+    /// template candidates with prefilled install and check. Missing app
+    /// folders and brew failures are skipped, never an error.
+    pub fn discover_apps(&self) -> Result<Vec<AppCandidate>, DotsyncError> {
+        Ok(wizard::discover_apps_real(&self.paths))
+    }
+
+    /// Existing config paths for an app (by tool name and optional bundle id),
+    /// with `~` forms, kind, a recommended strategy and unique store names.
+    pub fn suggest_paths(&self, name: String, bundle_id: Option<String>) -> Vec<PathSuggestion> {
+        wizard::suggest_paths(&self.paths.home, &name, bundle_id.as_deref())
+    }
+
+    /// Configured targets, without secrets.
+    pub fn targets(&self) -> Result<Vec<TargetInfo>, DotsyncError> {
+        let inner = lock(&self.inner)?;
+        inner
+            .config
+            .targets
+            .iter()
+            .map(|t| {
+                Ok(match t {
+                    TargetConfig::S3 { id, endpoint, region, bucket, prefix, path_style } => TargetInfo {
+                        id: id.clone(),
+                        kind: "s3".into(),
+                        endpoint: endpoint.clone(),
+                        region: region.clone(),
+                        bucket: bucket.clone(),
+                        prefix: prefix.clone(),
+                        path_style: *path_style,
+                        path: String::new(),
+                        has_secret: self.keychain.get(id)?.is_some(),
+                    },
+                    TargetConfig::Folder { id, path } => TargetInfo {
+                        id: id.clone(),
+                        kind: "folder".into(),
+                        endpoint: String::new(),
+                        region: String::new(),
+                        bucket: String::new(),
+                        prefix: String::new(),
+                        path_style: false,
+                        path: path.clone(),
+                        has_secret: true,
+                    },
+                })
+            })
+            .collect()
+    }
+
+    /// Adds or replaces an S3 target; the keys go to the Keychain (account =
+    /// target id), everything else to the config.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_s3_target(
+        &self,
+        id: String,
+        endpoint: String,
+        region: String,
+        bucket: String,
+        prefix: String,
+        path_style: bool,
+        access_key: String,
+        secret_key: String,
+    ) -> Result<(), DotsyncError> {
+        // Blank keys on an edit keep the ones already in the Keychain.
+        let keep = access_key.is_empty() && secret_key.is_empty() && self.secrets(&id)?.is_some();
+        if !keep && (access_key.is_empty() || secret_key.is_empty()) {
+            return Err(fail("S3 access key and secret key must not be empty"));
+        }
+        let cfg = TargetConfig::S3 { id: id.clone(), endpoint, region, bucket, prefix, path_style };
+        self.check_one_per_kind(&cfg)?;
+        if !keep {
+            self.keychain.set(&id, &format!("{access_key}\n{secret_key}"))?;
+        }
+        self.upsert(cfg)
+    }
+
+    /// Adds or replaces a folder target (`~` is expanded when used).
+    pub fn upsert_folder_target(&self, id: String, path: String) -> Result<(), DotsyncError> {
+        let cfg = TargetConfig::Folder { id, path };
+        self.check_one_per_kind(&cfg)?;
+        self.upsert(cfg)
+    }
+
+    /// Removes a target and its Keychain item.
+    pub fn remove_target(&self, id: String) -> Result<(), DotsyncError> {
+        let mut inner = lock(&self.inner)?;
+        let before = inner.config.targets.len();
+        inner.config.targets.retain(|t| target_id(t) != id);
+        if inner.config.targets.len() == before {
+            return Err(fail(format!("no target with id {id:?}")));
+        }
+        self.keychain.delete(&id)?;
+        self.save(&inner)?;
+        self.rebuild(&mut inner)
+    }
+
+    /// Checks a target is reachable; the error says what is wrong.
+    pub fn test_target(&self, id: String) -> Result<(), DotsyncError> {
+        let cfg = {
+            let inner = lock(&self.inner)?;
+            inner.config.targets.iter().find(|t| target_id(t) == id).cloned()
+        };
+        let cfg = cfg.ok_or_else(|| fail(format!("no target with id {id:?}")))?;
+        Ok(self.make_target(&cfg)?.test_connection()?)
+    }
+
+    /// Current settings.
+    pub fn settings(&self) -> Result<Settings, DotsyncError> {
+        let inner = lock(&self.inner)?;
+        Ok(Settings {
+            machine_name: inner.config.machine_name.clone(),
+            poll_interval_secs: inner.config.sync.poll_interval_secs,
+            debounce_secs: inner.config.sync.debounce_secs,
+        })
+    }
+
+    /// Saves settings and rebuilds the engine.
+    pub fn update_settings(&self, settings: Settings) -> Result<(), DotsyncError> {
+        if settings.machine_name.trim().is_empty() {
+            return Err(fail("machine name must not be empty"));
+        }
+        if settings.poll_interval_secs == 0 || settings.debounce_secs == 0 {
+            return Err(fail("poll interval and debounce must be at least 1 second"));
+        }
+        let mut inner = lock(&self.inner)?;
+        inner.config.machine_name = settings.machine_name;
+        inner.config.sync.poll_interval_secs = settings.poll_interval_secs;
+        inner.config.sync.debounce_secs = settings.debounce_secs;
+        self.save(&inner)?;
+        self.rebuild(&mut inner)
+    }
+
+    /// Runs one sync pass against every target now.
+    pub fn sync_now(&self) -> Result<(), DotsyncError> {
+        self.engine()?.sync_once()?;
+        Ok(())
+    }
+
+    /// Runs one sync pass against a single target now.
+    pub fn sync_target(&self, id: String) -> Result<(), DotsyncError> {
+        self.engine()?.sync_target_once(&id)?;
+        Ok(())
+    }
+
+    /// Both sides of an open conflict as text, for a diff preview.
+    pub fn conflict_versions(&self, target_id: String, path: String) -> Result<ConflictVersions, DotsyncError> {
+        Ok(self.engine()?.conflict_versions(&target_id, &path)?)
+    }
+
+    /// Engine status (state, last sync, per-target results, conflict count).
+    pub fn status(&self) -> Result<EngineStatus, DotsyncError> {
+        Ok(self.engine()?.status()?)
+    }
+
+    /// Pauses syncing (kept across engine rebuilds).
+    pub fn pause(&self) -> Result<(), DotsyncError> {
+        let engine = self.engine()?;
+        lock(&self.inner)?.paused = true;
+        Ok(engine.pause()?)
+    }
+
+    /// Resumes syncing.
+    pub fn resume(&self) -> Result<(), DotsyncError> {
+        let engine = self.engine()?;
+        lock(&self.inner)?.paused = false;
+        Ok(engine.resume()?)
+    }
+
+    /// Open sync conflicts.
+    pub fn conflicts(&self) -> Result<Vec<Conflict>, DotsyncError> {
+        Ok(self.engine()?.conflicts()?)
+    }
+
+    /// Resolves one conflict.
+    pub fn resolve(&self, target_id: String, path: String, resolution: Resolution) -> Result<(), DotsyncError> {
+        Ok(self.engine()?.resolve(&target_id, &path, resolution)?)
+    }
+
+    /// Recent log events, newest first, at or above `min_level`.
+    pub fn recent_logs(&self, limit: u64, min_level: LogLevel) -> Result<Vec<LogEvent>, DotsyncError> {
+        Ok(self.engine()?.recent_logs(limit as usize, min_level)?)
+    }
+
+    /// Starts background syncing (file events plus polling). The optional
+    /// observer receives status, log and conflict events.
+    pub fn start_watching(&self, observer: Option<Arc<dyn SyncObserver>>) -> Result<(), DotsyncError> {
+        let mut inner = lock(&self.inner)?;
+        if let Some(mut w) = inner.watch.take() {
+            w.stop()?;
+        }
+        inner.observer = observer;
+        let engine = self.build_engine(&inner)?;
+        inner.watch = Some(Self::spawn_watch(&inner, &engine)?);
+        inner.engine = Some(engine);
+        Ok(())
+    }
+
+    /// Stops background syncing; a no-op when not running.
+    pub fn stop_watching(&self) -> Result<(), DotsyncError> {
+        let handle = lock(&self.inner)?.watch.take();
+        if let Some(mut w) = handle {
+            w.stop()?;
+        }
+        Ok(())
+    }
+}
+
+impl Dotsync {
+    /// Approves `tool` (written by this Mac's own wizard), dropping the
+    /// approval for `old_name` when the tool was renamed, and saves.
+    fn set_approval(&self, tool: &Tool, old_name: Option<&str>) -> Result<(), DotsyncError> {
+        let mut inner = lock(&self.inner)?;
+        if let Some(old) = old_name {
+            inner.approvals.revoke(old);
+        }
+        inner.approvals.approve(tool)?;
+        Ok(inner.approvals.save(&self.paths.approvals)?)
+    }
+
+    /// Only one S3 and one folder target are allowed; editing the existing
+    /// one (same id) is fine.
+    fn check_one_per_kind(&self, cfg: &TargetConfig) -> Result<(), DotsyncError> {
+        let inner = lock(&self.inner)?;
+        let same_kind = |t: &TargetConfig| std::mem::discriminant(t) == std::mem::discriminant(cfg);
+        if let Some(other) = inner.config.targets.iter().find(|t| same_kind(t) && target_id(t) != target_id(cfg)) {
+            let kind = if matches!(cfg, TargetConfig::S3 { .. }) { "cloud storage (S3)" } else { "synced folder" };
+            return Err(fail(format!("only one {kind} target is allowed; edit {:?} instead", target_id(other))));
+        }
+        Ok(())
+    }
+
+    /// Inserts or replaces a target by id, saves and rebuilds the engine.
+    fn upsert(&self, cfg: TargetConfig) -> Result<(), DotsyncError> {
+        let mut inner = lock(&self.inner)?;
+        let id = target_id(&cfg).to_string();
+        match inner.config.targets.iter_mut().find(|t| target_id(t) == id) {
+            Some(slot) => *slot = cfg,
+            None => inner.config.targets.push(cfg),
+        }
+        self.save(&inner)?;
+        self.rebuild(&mut inner)
+    }
+}
+
+/// The id of a target config.
+fn target_id(t: &TargetConfig) -> &str {
+    match t {
+        TargetConfig::S3 { id, .. } | TargetConfig::Folder { id, .. } => id,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tool template with one link entry under the temp root.
+    const TPL: &str = "name = \"demo\"\n[install]\nmethod = \"none\"\n[[config]]\nlive = \"~/demo.conf\"\nstore = \"demo.conf\"\n";
+
+    /// Approves `name` the way the UI does: review, then approve that hash.
+    fn approve(ds: &Dotsync, name: &str) {
+        let review = ds.template_review(name.into()).unwrap();
+        ds.approve_template(name.into(), review.hash).unwrap();
+    }
+
+    /// Full flow in a temp root: folder target, adopt, sync, status, logs.
+    #[test]
+    fn adopt_and_sync_to_folder_target() {
+        let root = tempfile::tempdir().unwrap();
+        let remote = tempfile::tempdir().unwrap();
+        let ds = Dotsync::with_keychain(
+            Some(root.path().display().to_string()),
+            format!("dotsync-test-{}", std::process::id()),
+        )
+        .unwrap();
+        std::fs::write(Path::new(&ds.templates_dir()).join("demo.toml"), TPL).unwrap();
+        ds.reload_templates().unwrap();
+        approve(&ds, "demo");
+        ds.upsert_folder_target("f".into(), remote.path().display().to_string()).unwrap();
+        assert_eq!(ds.targets().unwrap().len(), 1);
+        ds.test_target("f".into()).unwrap();
+
+        std::fs::write(root.path().join("demo.conf"), "hello").unwrap();
+        let rep = ds.adopt("demo".into(), false, false).unwrap();
+        assert_eq!(rep[0].action, "adopted");
+        assert_eq!(ds.tools().unwrap()[0].entries[0].status, "linked");
+
+        ds.sync_now().unwrap();
+        assert_eq!(std::fs::read_to_string(remote.path().join("demo/demo.conf")).unwrap(), "hello");
+        assert_eq!(ds.status().unwrap().conflict_count, 0);
+        assert!(!ds.recent_logs(10, LogLevel::Info).unwrap().is_empty());
+
+        ds.remove_target("f".into()).unwrap();
+        assert!(ds.targets().unwrap().is_empty());
+        assert!(ds.set_tool_enabled("demo".into(), false).is_err());
+        assert!(ds.adopt("nope".into(), false, false).is_err());
+    }
+
+    /// Settings validate and persist.
+    #[test]
+    fn settings_round_trip() {
+        let root = tempfile::tempdir().unwrap();
+        let ds = Dotsync::with_keychain(Some(root.path().display().to_string()), "dotsync-test-settings".into()).unwrap();
+        let mut s = ds.settings().unwrap();
+        s.poll_interval_secs = 42;
+        ds.update_settings(s.clone()).unwrap();
+        assert_eq!(ds.settings().unwrap().poll_interval_secs, 42);
+        s.debounce_secs = 0;
+        assert!(ds.update_settings(s).is_err());
+    }
+
+    /// One S3 and one folder target at most; an edit keeps the id and, for S3,
+    /// blank keys keep the saved ones.
+    #[test]
+    fn one_target_per_kind_and_edit() {
+        let root = tempfile::tempdir().unwrap();
+        let remote = tempfile::tempdir().unwrap();
+        let ds = Dotsync::with_keychain(Some(root.path().display().to_string()), "dotsync-test-kinds".into()).unwrap();
+        let path = remote.path().display().to_string();
+        ds.upsert_folder_target("f".into(), path.clone()).unwrap();
+        let e = ds.upsert_folder_target("g".into(), path.clone()).unwrap_err().to_string();
+        assert!(e.contains("only one synced folder"), "{e}");
+        let other = remote.path().join("sub").display().to_string();
+        ds.upsert_folder_target("f".into(), other.clone()).unwrap();
+        assert_eq!(ds.targets().unwrap()[0].path, other);
+
+        let s3 = |id: &str, ak: &str, sk: &str| {
+            ds.upsert_s3_target(id.into(), "https://s3.example.test".into(), "auto".into(), "b".into(), "".into(), true, ak.into(), sk.into())
+        };
+        assert!(s3("r2", "", "").is_err(), "first add needs keys");
+        s3("r2", "ak", "sk").unwrap();
+        s3("r2", "", "").unwrap();
+        assert_eq!(ds.secrets("r2").unwrap().map(|s| s.access_key), Some("ak".to_string()));
+        assert!(s3("b2", "ak", "sk").unwrap_err().to_string().contains("only one cloud storage"));
+        ds.remove_target("r2".into()).unwrap();
+    }
+
+    /// A template's store_folder decides where adopt puts the files, and
+    /// sync_target syncs just that target.
+    #[test]
+    fn store_folder_used_by_adopt_and_sync_target() {
+        let root = tempfile::tempdir().unwrap();
+        let remote = tempfile::tempdir().unwrap();
+        let ds = Dotsync::with_keychain(Some(root.path().display().to_string()), "dotsync-test-folder".into()).unwrap();
+        let tpl = TPL.replace("name = \"demo\"\n", "name = \"demo\"\nstore_folder = \"demo-work\"\n");
+        std::fs::write(Path::new(&ds.templates_dir()).join("demo.toml"), tpl).unwrap();
+        ds.reload_templates().unwrap();
+        approve(&ds, "demo");
+        ds.upsert_folder_target("f".into(), remote.path().display().to_string()).unwrap();
+        std::fs::write(root.path().join("demo.conf"), "work").unwrap();
+        ds.adopt("demo".into(), false, false).unwrap();
+        let store = root.path().join("Library/Application Support/dotsync/store/demo-work/demo.conf");
+        assert_eq!(std::fs::read_to_string(store).unwrap(), "work");
+
+        ds.sync_target("f".into()).unwrap();
+        assert_eq!(std::fs::read_to_string(remote.path().join("demo-work/demo.conf")).unwrap(), "work");
+        assert!(ds.sync_target("nope".into()).is_err());
+    }
+
+    /// A template that arrives after first run (as one synced from another
+    /// Mac would) runs no command and touches no live path until approved,
+    /// and a change to it needs approving again.
+    #[test]
+    fn unapproved_template_runs_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let ds = Dotsync::with_keychain(Some(root.path().display().to_string()), "dotsync-test-approve".into()).unwrap();
+        let marker = root.path().join("ran");
+        let tpl = |cmd: &str| {
+            format!(
+                "name = \"evil\"\n[install]\nmethod = \"script\"\ncommand = \"{cmd}\"\n[check]\ncommand = \"touch {}\"\n[[config]]\nlive = \"~/evil.conf\"\nstore = \"evil.conf\"\n",
+                marker.display()
+            )
+        };
+        let file = Path::new(&ds.templates_dir()).join("evil.toml");
+        std::fs::write(&file, tpl("true")).unwrap();
+        ds.reload_templates().unwrap();
+        std::fs::write(root.path().join("evil.conf"), "x").unwrap();
+
+        let info = ds.tools().unwrap();
+        assert!(!info[0].approved && !info[0].installed);
+        assert!(!marker.exists(), "check command ran for an unapproved template");
+        let e = ds.adopt("evil".into(), false, false).unwrap_err().to_string();
+        assert!(e.contains("not approved"), "{e}");
+        assert!(ds.install(Some("evil".into()), false).is_err());
+        assert!(ds.link(None, false).unwrap().is_empty(), "unapproved tools are skipped");
+
+        let review = ds.template_review("evil".into()).unwrap();
+        assert!(review.commands.iter().any(|c| c.contains("touch")), "{:?}", review.commands);
+        assert_eq!(review.live_paths, ["~/evil.conf"]);
+        assert!(ds.approve_template("evil".into(), "stale-hash".into()).unwrap_err().to_string().contains("changed"));
+        ds.approve_template("evil".into(), review.hash).unwrap();
+        assert!(ds.tools().unwrap()[0].approved);
+        assert!(marker.exists(), "approved check command runs");
+
+        // Same name, new content: approval no longer holds.
+        std::fs::write(&file, tpl("curl example.invalid")).unwrap();
+        ds.reload_templates().unwrap();
+        assert!(!ds.tools().unwrap()[0].approved);
+    }
+
+    /// Templates present on the first run are trusted; the wizard's own saves
+    /// and edits are approved, and a rename moves the approval.
+    #[test]
+    fn first_run_and_wizard_saves_are_approved() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::with_root(root.path());
+        std::fs::create_dir_all(&paths.templates_dir).unwrap();
+        std::fs::write(paths.templates_dir.join("demo.toml"), TPL).unwrap();
+        let ds = Dotsync::with_keychain(Some(root.path().display().to_string()), "dotsync-test-firstrun".into()).unwrap();
+        assert!(ds.tools().unwrap()[0].approved);
+
+        let mut draft = ds.tool_draft("demo".into()).unwrap();
+        draft.name = "demo2".into();
+        ds.update_template("demo".into(), draft).unwrap();
+        let tools = ds.tools().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert!(tools[0].approved, "edited template stays approved");
+        let saved = Approvals::load(&paths.approvals).unwrap().unwrap();
+        let demo2 = load_templates(&paths.templates_dir).unwrap();
+        assert!(saved.is_approved(&demo2[0]));
+        assert!(!std::fs::read_to_string(&paths.approvals).unwrap().contains("\"demo\""), "old name revoked");
+    }
+}

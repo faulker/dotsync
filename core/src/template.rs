@@ -1,0 +1,346 @@
+//! Tool templates: one TOML file per tool describing how to install it and
+//! which config paths dotsync manages. Adding a tool means dropping a new
+//! `*.toml` into the templates folder; no code changes.
+
+use crate::{Config, Error, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
+
+/// A tool template (one TOML file).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tool {
+    /// Unique tool name; also the store folder name unless `store_folder` is set.
+    pub name: String,
+    /// Optional human description.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Folder inside the store (`store/<store_folder>/`). Defaults to `name`.
+    /// Lets two templates (e.g. zed-work, zed-personal) keep separate copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_folder: Option<String>,
+    /// How to install the tool.
+    pub install: InstallSpec,
+    /// How to tell the tool is already installed.
+    #[serde(default)]
+    pub check: Option<Check>,
+    /// Config paths this tool manages (`[[config]]` tables).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config: Vec<ConfigEntry>,
+}
+
+/// Install method, tagged by `method` in TOML.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "method", rename_all = "snake_case")]
+pub enum InstallSpec {
+    /// `brew install --cask <name>`.
+    BrewCask {
+        /// Cask name.
+        name: String,
+    },
+    /// `brew install <name>`.
+    BrewFormula {
+        /// Formula name.
+        name: String,
+    },
+    /// Run a shell command with extra environment variables.
+    Script {
+        /// Command run with `sh -c`.
+        command: String,
+        /// Extra environment variables.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
+    },
+    /// Nothing to install (config only).
+    None,
+}
+
+/// Installed check; exactly one key per template.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Check {
+    /// An app bundle exists, e.g. `/Applications/Zed.app`.
+    App {
+        /// Bundle path.
+        app: String,
+    },
+    /// A path exists (`~` allowed), e.g. `~/.oh-my-zsh`.
+    Path {
+        /// Path to test.
+        path: String,
+    },
+    /// A shell command exits 0.
+    Command {
+        /// Command run with `sh -c`.
+        command: String,
+    },
+}
+
+/// How a live path relates to the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[serde(rename_all = "lowercase")]
+pub enum Strategy {
+    /// Live path is a symlink into the store (default).
+    #[default]
+    Link,
+    /// Live path is a real file kept in sync by copying.
+    Copy,
+}
+
+/// Whether an entry is a file or a directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// A single file.
+    File,
+    /// A directory.
+    Dir,
+}
+
+/// One managed path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigEntry {
+    /// Live path on the machine; `~` is expanded.
+    pub live: String,
+    /// Path inside `store/<tool>/`; relative, no `..`.
+    pub store: String,
+    /// Link (default) or copy.
+    #[serde(default)]
+    pub strategy: Strategy,
+    /// File or dir; inferred from the live path when absent.
+    #[serde(default)]
+    pub kind: Option<Kind>,
+    /// Name inside an existing backup folder used by a one-time import.
+    #[serde(default)]
+    pub import_from: Option<String>,
+}
+
+impl Tool {
+    /// Folder name inside the store: `store_folder` when set, else `name`.
+    pub fn store_folder(&self) -> &str {
+        match self.store_folder.as_deref() {
+            Some(f) if !f.trim().is_empty() => f,
+            _ => &self.name,
+        }
+    }
+}
+
+/// True for a usable tool or store folder name (no '/', no leading '_' or '.').
+fn valid_folder_name(n: &str) -> bool {
+    !(n.is_empty() || n.contains('/') || n.starts_with('_') || n.starts_with('.'))
+}
+
+/// Builds a template error naming the offending file.
+fn bad(path: &Path, message: impl Into<String>) -> Error {
+    Error::TemplateInvalid { path: path.to_path_buf(), message: message.into() }
+}
+
+/// Validates a single tool (name, entries, store paths, in-tool duplicates).
+pub(crate) fn validate_tool(tool: &Tool, path: &Path) -> Result<()> {
+    let n = &tool.name;
+    if !valid_folder_name(n) {
+        return Err(bad(path, format!("invalid tool name {n:?} (no '/', must not start with '_' or '.')")));
+    }
+    if let Some(f) = &tool.store_folder {
+        if !valid_folder_name(f) {
+            return Err(bad(path, format!("invalid store folder {f:?} (no '/', must not start with '_' or '.')")));
+        }
+    }
+    let mut stores = BTreeSet::new();
+    for e in &tool.config {
+        if e.live.trim().is_empty() {
+            return Err(bad(path, "config entry has an empty `live`"));
+        }
+        let store = Path::new(&e.store);
+        let escapes = store.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir));
+        if e.store.is_empty() || store.is_absolute() || escapes {
+            return Err(bad(path, format!("store {:?} must be a relative path without '..'", e.store)));
+        }
+        if !stores.insert(e.store.clone()) {
+            return Err(bad(path, format!("duplicate store {:?} in tool {n:?}", e.store)));
+        }
+    }
+    Ok(())
+}
+
+/// Reads every `*.toml` in `dir` (non-recursive, sorted by file name),
+/// validates each, and checks names and store folders are unique across all.
+/// Live paths may repeat across templates (only one of them can be enabled
+/// on a Mac; see [`check_enabled_clashes`]). Errors name the offending file.
+pub fn load_templates(dir: &Path) -> Result<Vec<Tool>> {
+    let io = |source| Error::Io { path: dir.to_path_buf(), source };
+    let mut files: Vec<PathBuf> = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(io)? {
+        let p = entry.map_err(io)?.path();
+        if p.is_file() && p.extension().is_some_and(|e| e == "toml") {
+            files.push(p);
+        }
+    }
+    files.sort();
+    let mut tools = Vec::new();
+    let mut names: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut folders: BTreeMap<String, String> = BTreeMap::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file).map_err(|source| Error::Io { path: file.clone(), source })?;
+        let tool: Tool = toml::from_str(&text).map_err(|e| bad(&file, e.to_string()))?;
+        validate_tool(&tool, &file)?;
+        if let Some(prev) = names.insert(tool.name.clone(), file.clone()) {
+            return Err(bad(&file, format!("duplicate tool name {:?} (also in {})", tool.name, prev.display())));
+        }
+        if let Some(other) = folders.insert(tool.store_folder().to_string(), tool.name.clone()) {
+            return Err(bad(&file, format!("store folder {:?} already used by tool {other:?}", tool.store_folder())));
+        }
+        tools.push(tool);
+    }
+    Ok(tools)
+}
+
+/// Returns the tools enabled in `config`. An empty `enabled_tools` list means
+/// every tool is enabled.
+pub fn enabled<'a>(tools: &'a [Tool], config: &Config) -> Vec<&'a Tool> {
+    tools
+        .iter()
+        .filter(|t| config.enabled_tools.is_empty() || config.enabled_tools.contains(&t.name))
+        .collect()
+}
+
+/// Fails when two tools enabled in `config` manage the same live path. Two
+/// templates may share a live path (work and personal setups), but only one
+/// of them can be on for a given Mac.
+pub fn check_enabled_clashes(tools: &[Tool], config: &Config) -> Result<()> {
+    let mut lives: BTreeMap<&str, &str> = BTreeMap::new();
+    for t in enabled(tools, config) {
+        for e in &t.config {
+            if let Some(other) = lives.insert(e.live.as_str(), t.name.as_str()) {
+                return Err(Error::Sync(format!(
+                    "tools {other:?} and {:?} both manage {:?}; enable only one of them on this Mac",
+                    t.name, e.live
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Writes `files` (name, content) into a fresh temp dir.
+    fn dir_with(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        for (n, c) in files {
+            std::fs::write(d.path().join(n), c).unwrap();
+        }
+        d
+    }
+
+    /// Builds a minimal template with one config entry.
+    fn tpl(name: &str, live: &str, store: &str) -> String {
+        format!(
+            "name = \"{name}\"\n[install]\nmethod = \"none\"\n[[config]]\nlive = \"{live}\"\nstore = \"{store}\"\n"
+        )
+    }
+
+    /// Returns the error text of a failed load.
+    fn err_of(files: &[(&str, &str)]) -> String {
+        let d = dir_with(files);
+        load_templates(d.path()).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn shipped_templates_parse() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../templates");
+        let tools = load_templates(&dir).unwrap();
+        let names: Vec<_> = tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["ghostty", "numi", "zed", "zsh"]);
+        let numi = tools.iter().find(|t| t.name == "numi").unwrap();
+        assert_eq!(numi.config[0].strategy, Strategy::Copy);
+        let zsh = tools.iter().find(|t| t.name == "zsh").unwrap();
+        assert!(matches!(&zsh.install, InstallSpec::Script { env, .. } if env["RUNZSH"] == "no"));
+    }
+
+    #[test]
+    fn default_strategy_is_link() {
+        let d = dir_with(&[("a.toml", &tpl("a", "~/a", "a"))]);
+        let t = load_templates(d.path()).unwrap();
+        assert_eq!(t[0].config[0].strategy, Strategy::Link);
+    }
+
+    #[test]
+    fn duplicate_names_rejected() {
+        let e = err_of(&[("a.toml", &tpl("x", "~/a", "a")), ("b.toml", &tpl("x", "~/b", "b"))]);
+        assert!(e.contains("duplicate tool name") && e.contains("b.toml"), "{e}");
+    }
+
+    #[test]
+    fn absolute_store_rejected() {
+        assert!(err_of(&[("a.toml", &tpl("a", "~/a", "/etc/passwd"))]).contains("relative"));
+    }
+
+    #[test]
+    fn dotdot_store_rejected() {
+        assert!(err_of(&[("a.toml", &tpl("a", "~/a", "../x"))]).contains("relative"));
+        assert!(err_of(&[("a.toml", &tpl("a", "~/a", "a/../../x"))]).contains("relative"));
+    }
+
+    #[test]
+    fn duplicate_live_allowed_but_not_both_enabled() {
+        let d = dir_with(&[("a.toml", &tpl("a", "~/same", "a")), ("b.toml", &tpl("b", "~/same", "b"))]);
+        let tools = load_templates(d.path()).unwrap();
+        let mut cfg: Config = toml::from_str("machine_name = \"m\"").unwrap();
+        let e = check_enabled_clashes(&tools, &cfg).unwrap_err().to_string();
+        assert!(e.contains("enable only one"), "{e}");
+        cfg.enabled_tools = vec!["b".into()];
+        check_enabled_clashes(&tools, &cfg).unwrap();
+    }
+
+    #[test]
+    fn store_folder_defaults_validates_and_is_unique() {
+        let with_folder = |name: &str, folder: &str| {
+            format!("name = \"{name}\"\nstore_folder = \"{folder}\"\n[install]\nmethod = \"none\"\n")
+        };
+        let d = dir_with(&[("a.toml", &tpl("a", "~/a", "a")), ("b.toml", &with_folder("b", "zed-work"))]);
+        let t = load_templates(d.path()).unwrap();
+        assert_eq!(t[0].store_folder(), "a");
+        assert_eq!(t[1].store_folder(), "zed-work");
+        assert!(err_of(&[("a.toml", &with_folder("a", "_x"))]).contains("invalid store folder"));
+        let e = err_of(&[("a.toml", &tpl("a", "~/a", "a")), ("b.toml", &with_folder("b", "a"))]);
+        assert!(e.contains("store folder") && e.contains("already used"), "{e}");
+    }
+
+    #[test]
+    fn duplicate_store_and_bad_names_rejected() {
+        let two = format!("{}[[config]]\nlive = \"~/b\"\nstore = \"a\"\n", tpl("a", "~/a", "a"));
+        assert!(err_of(&[("a.toml", &two)]).contains("duplicate store"));
+        assert!(err_of(&[("a.toml", &tpl("_a", "~/a", "a"))]).contains("invalid tool name"));
+        assert!(err_of(&[("a.toml", &tpl("a/b", "~/a", "a"))]).contains("invalid tool name"));
+    }
+
+    #[test]
+    fn new_toml_is_picked_up_without_code_changes() {
+        let d = dir_with(&[("a.toml", &tpl("a", "~/a", "a"))]);
+        assert_eq!(load_templates(d.path()).unwrap().len(), 1);
+        std::fs::write(d.path().join("new.toml"), "name = \"new\"\n[install]\nmethod = \"brew_formula\"\nname = \"jq\"\n").unwrap();
+        std::fs::write(d.path().join("notes.txt"), "ignored").unwrap();
+        let t = load_templates(d.path()).unwrap();
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[1].install, InstallSpec::BrewFormula { name: "jq".into() });
+    }
+
+    #[test]
+    fn enabled_filters_and_empty_means_all() {
+        let d = dir_with(&[("a.toml", &tpl("a", "~/a", "a")), ("b.toml", &tpl("b", "~/b", "b"))]);
+        let tools = load_templates(d.path()).unwrap();
+        let mut cfg: Config = toml::from_str("machine_name = \"m\"").unwrap();
+        assert_eq!(enabled(&tools, &cfg).len(), 2);
+        cfg.enabled_tools = vec!["b".into()];
+        let on = enabled(&tools, &cfg);
+        assert_eq!(on.len(), 1);
+        assert_eq!(on[0].name, "b");
+    }
+}

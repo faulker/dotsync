@@ -1,0 +1,23 @@
+# dotsync tool template. One file per tool; drop a new *.toml here to add a tool.
+#   name         unique tool name (store folder: store/<name>/)
+#   [install]    method = brew_cask | brew_formula (with name) | script (command, env) | none
+#   [check]      how to detect it is installed: app = "<bundle>", path = "<path>" or command = "<sh>"
+#   [[config]]   live = path on this Mac (~ ok); store = path inside store/<name>/
+#                strategy = "link" (default, symlink) or "copy"
+#                kind = "file" | "dir" (optional, inferred); import_from = name in an old backup folder
+
+name = "ghostty"
+description = "Ghostty terminal config"
+
+[install]
+method = "brew_cask"
+name = "ghostty"
+
+[check]
+app = "/Applications/Ghostty.app"
+
+[[config]]
+live = "~/Library/Application Support/com.mitchellh.ghostty/config"
+store = "config"
+kind = "file"
+import_from = "ghostty.cfg"

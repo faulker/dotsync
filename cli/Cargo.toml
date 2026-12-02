@@ -1,0 +1,17 @@
+[package]
+name = "dotsync-cli"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "dotsync command line interface"
+
+[[bin]]
+name = "dotsync"
+path = "src/main.rs"
+
+[dependencies]
+dotsync-core = { path = "../core", default-features = false }
+clap = { version = "4", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"

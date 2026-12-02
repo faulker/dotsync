@@ -1,0 +1,586 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		17C886F2315153C4122F7226 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B75E8F34AEA7D30A6D783120 /* AppModel.swift */; };
+		2759FF9F6A1E21969B8AD46E /* AppDelegateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C081A95A86D508688083747F /* AppDelegateTests.swift */; };
+		350AF965F46093D478F0777A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = EB047BA9EFAF1EDCD9B5F354 /* Assets.xcassets */; };
+		3C55B711D996A14565F9CFE3 /* LoginItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = A93CDC642DDED3F7647EC476 /* LoginItem.swift */; };
+		3C99CB67ADAE223FC4C9AB53 /* TemplateReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB10F055C98D1C3C5949CDA5 /* TemplateReviewView.swift */; };
+		68394DD98BF24A957465D665 /* MockCoreClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70377070714366867B2F0875 /* MockCoreClient.swift */; };
+		7E8A92068CE4517B1C60E67E /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D50954A80EF90624F58E6C5 /* SettingsView.swift */; };
+		8B8437358C8677CE1DEF444B /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3F6519E518867C9E778D9E2 /* Theme.swift */; };
+		8C7C7542CBB58EBDFAEEA92E /* ConflictsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C596153C99C36F5E2222632 /* ConflictsView.swift */; };
+		99742301229A7ECFC0683797 /* dotsync_core.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2724409A9E19959C4D69DBAE /* dotsync_core.swift */; };
+		B0436AE04A5CD40F0C56C434 /* MenuContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44D6ACDEC4F311D7BEE4A956 /* MenuContentView.swift */; };
+		B6446F31A81FB1C34E583ACF /* LineDiff.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C500BC68E587D79A92D87C0 /* LineDiff.swift */; };
+		BD2F6473EE6A0312FD846DCC /* TemplateWizardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7804180F3DC3C97123E8A633 /* TemplateWizardView.swift */; };
+		BE610D3F2423839B3FB8AAF9 /* ObserverBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A84AF0C6DDFD1DC765E373D /* ObserverBridge.swift */; };
+		C09520624302012ABC35AB98 /* LogsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86E4320C639E0DE4BF9BDC89 /* LogsView.swift */; };
+		D18625CF3741BCFBF3B5EA15 /* CoreClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65F68D6C0792F67A5792232D /* CoreClient.swift */; };
+		D3882A2D620A2F577EE63D1F /* TemplateWizardModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F77D6B0252F683CB9E4EA5CB /* TemplateWizardModel.swift */; };
+		E09B30D1FA625E36C188A6AD /* DotsyncApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8A89292A18DF7D0560E4007 /* DotsyncApp.swift */; };
+		E12A0FDE79F6E1147E605509 /* TemplateWizardModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 799137439965DDCA75D17081 /* TemplateWizardModelTests.swift */; };
+		ED05FE04ACC4E3FC6389539D /* AppModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BADE586B31E2869769BCA9E2 /* AppModelTests.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		3F43632D8C4B10970029ACB8 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 253E33C7F31158637007FA65 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F81D813E0CD6A4C9B7541D88;
+			remoteInfo = Dotsync;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		0A84AF0C6DDFD1DC765E373D /* ObserverBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ObserverBridge.swift; sourceTree = "<group>"; };
+		2724409A9E19959C4D69DBAE /* dotsync_core.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = dotsync_core.swift; sourceTree = "<group>"; };
+		3C387BC4BD3906DDD5A2BA34 /* DotsyncTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DotsyncTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		3D50954A80EF90624F58E6C5 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		44D6ACDEC4F311D7BEE4A956 /* MenuContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuContentView.swift; sourceTree = "<group>"; };
+		5C500BC68E587D79A92D87C0 /* LineDiff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LineDiff.swift; sourceTree = "<group>"; };
+		65F68D6C0792F67A5792232D /* CoreClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreClient.swift; sourceTree = "<group>"; };
+		70377070714366867B2F0875 /* MockCoreClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockCoreClient.swift; sourceTree = "<group>"; };
+		7804180F3DC3C97123E8A633 /* TemplateWizardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateWizardView.swift; sourceTree = "<group>"; };
+		799137439965DDCA75D17081 /* TemplateWizardModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateWizardModelTests.swift; sourceTree = "<group>"; };
+		7C596153C99C36F5E2222632 /* ConflictsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConflictsView.swift; sourceTree = "<group>"; };
+		86E4320C639E0DE4BF9BDC89 /* LogsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogsView.swift; sourceTree = "<group>"; };
+		A93CDC642DDED3F7647EC476 /* LoginItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginItem.swift; sourceTree = "<group>"; };
+		B75E8F34AEA7D30A6D783120 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		BADE586B31E2869769BCA9E2 /* AppModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelTests.swift; sourceTree = "<group>"; };
+		C081A95A86D508688083747F /* AppDelegateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegateTests.swift; sourceTree = "<group>"; };
+		C3F6519E518867C9E778D9E2 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		C8A89292A18DF7D0560E4007 /* DotsyncApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DotsyncApp.swift; sourceTree = "<group>"; };
+		E1D8703AB9D81BA8B695FCEA /* Dotsync.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Dotsync.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		EB047BA9EFAF1EDCD9B5F354 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		F77D6B0252F683CB9E4EA5CB /* TemplateWizardModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateWizardModel.swift; sourceTree = "<group>"; };
+		FB10F055C98D1C3C5949CDA5 /* TemplateReviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateReviewView.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		0DB5B2B45E4558B019806DD5 /* Dotsync */ = {
+			isa = PBXGroup;
+			children = (
+				EB047BA9EFAF1EDCD9B5F354 /* Assets.xcassets */,
+				A93CDC642DDED3F7647EC476 /* LoginItem.swift */,
+				5EA46870CC535C18A28CEA53 /* App */,
+				CCDE374D4C70A69CA0DC533C /* Core */,
+				66B50C0D8DE3AC8A14171811 /* Theme */,
+				1863A7951BCEE67A9747B215 /* ViewModels */,
+				F95199854218CD57C7205BCB /* Views */,
+			);
+			path = Dotsync;
+			sourceTree = "<group>";
+		};
+		14BFB49E88D010E87D6A0118 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				E1D8703AB9D81BA8B695FCEA /* Dotsync.app */,
+				3C387BC4BD3906DDD5A2BA34 /* DotsyncTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		1863A7951BCEE67A9747B215 /* ViewModels */ = {
+			isa = PBXGroup;
+			children = (
+				B75E8F34AEA7D30A6D783120 /* AppModel.swift */,
+				F77D6B0252F683CB9E4EA5CB /* TemplateWizardModel.swift */,
+			);
+			path = ViewModels;
+			sourceTree = "<group>";
+		};
+		3A81BDE24EABA9082AF6F3CC /* DotsyncTests */ = {
+			isa = PBXGroup;
+			children = (
+				C081A95A86D508688083747F /* AppDelegateTests.swift */,
+				BADE586B31E2869769BCA9E2 /* AppModelTests.swift */,
+				70377070714366867B2F0875 /* MockCoreClient.swift */,
+				799137439965DDCA75D17081 /* TemplateWizardModelTests.swift */,
+			);
+			path = DotsyncTests;
+			sourceTree = "<group>";
+		};
+		5DAF58E79C836DB8CA8D92E1 /* Generated */ = {
+			isa = PBXGroup;
+			children = (
+				2724409A9E19959C4D69DBAE /* dotsync_core.swift */,
+			);
+			path = Generated;
+			sourceTree = "<group>";
+		};
+		5EA46870CC535C18A28CEA53 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				C8A89292A18DF7D0560E4007 /* DotsyncApp.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		66B50C0D8DE3AC8A14171811 /* Theme */ = {
+			isa = PBXGroup;
+			children = (
+				C3F6519E518867C9E778D9E2 /* Theme.swift */,
+			);
+			path = Theme;
+			sourceTree = "<group>";
+		};
+		CCDE374D4C70A69CA0DC533C /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				65F68D6C0792F67A5792232D /* CoreClient.swift */,
+				5C500BC68E587D79A92D87C0 /* LineDiff.swift */,
+				0A84AF0C6DDFD1DC765E373D /* ObserverBridge.swift */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		D857ED07066CCF01E6740E6F = {
+			isa = PBXGroup;
+			children = (
+				0DB5B2B45E4558B019806DD5 /* Dotsync */,
+				3A81BDE24EABA9082AF6F3CC /* DotsyncTests */,
+				5DAF58E79C836DB8CA8D92E1 /* Generated */,
+				14BFB49E88D010E87D6A0118 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		F95199854218CD57C7205BCB /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				7C596153C99C36F5E2222632 /* ConflictsView.swift */,
+				86E4320C639E0DE4BF9BDC89 /* LogsView.swift */,
+				44D6ACDEC4F311D7BEE4A956 /* MenuContentView.swift */,
+				3D50954A80EF90624F58E6C5 /* SettingsView.swift */,
+				FB10F055C98D1C3C5949CDA5 /* TemplateReviewView.swift */,
+				7804180F3DC3C97123E8A633 /* TemplateWizardView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A1EB4A9A7E5AC4FCBF669952 /* DotsyncTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 56808D8107E4F29A2F852F46 /* Build configuration list for PBXNativeTarget "DotsyncTests" */;
+			buildPhases = (
+				53890C000150FE40A0DA2953 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A183D8C3521E4287F16A66A9 /* PBXTargetDependency */,
+			);
+			name = DotsyncTests;
+			packageProductDependencies = (
+			);
+			productName = DotsyncTests;
+			productReference = 3C387BC4BD3906DDD5A2BA34 /* DotsyncTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		F81D813E0CD6A4C9B7541D88 /* Dotsync */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 94D78F5B2FDFCCFBE6447D9C /* Build configuration list for PBXNativeTarget "Dotsync" */;
+			buildPhases = (
+				A530D57FA92FC96644ECD744 /* Build Rust Library */,
+				123441ECFAAFFA9C12B86A8A /* Sources */,
+				71F0521ADBD829A7B2AA288D /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Dotsync;
+			packageProductDependencies = (
+			);
+			productName = Dotsync;
+			productReference = E1D8703AB9D81BA8B695FCEA /* Dotsync.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		253E33C7F31158637007FA65 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					F81D813E0CD6A4C9B7541D88 = {
+						ProvisioningStyle = Manual;
+					};
+				};
+			};
+			buildConfigurationList = 2313C49DF8BA6D7449087CA4 /* Build configuration list for PBXProject "Dotsync" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = D857ED07066CCF01E6740E6F;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 14BFB49E88D010E87D6A0118 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				F81D813E0CD6A4C9B7541D88 /* Dotsync */,
+				A1EB4A9A7E5AC4FCBF669952 /* DotsyncTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		71F0521ADBD829A7B2AA288D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				350AF965F46093D478F0777A /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		A530D57FA92FC96644ECD744 /* Build Rust Library */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust Library";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"${SRCROOT}/build-rust.sh\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		123441ECFAAFFA9C12B86A8A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				17C886F2315153C4122F7226 /* AppModel.swift in Sources */,
+				8C7C7542CBB58EBDFAEEA92E /* ConflictsView.swift in Sources */,
+				D18625CF3741BCFBF3B5EA15 /* CoreClient.swift in Sources */,
+				E09B30D1FA625E36C188A6AD /* DotsyncApp.swift in Sources */,
+				B6446F31A81FB1C34E583ACF /* LineDiff.swift in Sources */,
+				3C55B711D996A14565F9CFE3 /* LoginItem.swift in Sources */,
+				C09520624302012ABC35AB98 /* LogsView.swift in Sources */,
+				B0436AE04A5CD40F0C56C434 /* MenuContentView.swift in Sources */,
+				BE610D3F2423839B3FB8AAF9 /* ObserverBridge.swift in Sources */,
+				7E8A92068CE4517B1C60E67E /* SettingsView.swift in Sources */,
+				3C99CB67ADAE223FC4C9AB53 /* TemplateReviewView.swift in Sources */,
+				D3882A2D620A2F577EE63D1F /* TemplateWizardModel.swift in Sources */,
+				BD2F6473EE6A0312FD846DCC /* TemplateWizardView.swift in Sources */,
+				8B8437358C8677CE1DEF444B /* Theme.swift in Sources */,
+				99742301229A7ECFC0683797 /* dotsync_core.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		53890C000150FE40A0DA2953 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2759FF9F6A1E21969B8AD46E /* AppDelegateTests.swift in Sources */,
+				ED05FE04ACC4E3FC6389539D /* AppModelTests.swift in Sources */,
+				68394DD98BF24A957465D665 /* MockCoreClient.swift in Sources */,
+				E12A0FDE79F6E1147E605509 /* TemplateWizardModelTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A183D8C3521E4287F16A66A9 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F81D813E0CD6A4C9B7541D88 /* Dotsync */;
+			targetProxy = 3F43632D8C4B10970029ACB8 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		18AC3B821A0218C7C99B3AB9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Dotsync;
+				INFOPLIST_KEY_LSUIElement = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = me.faulk.dotsync;
+				PRODUCT_NAME = Dotsync;
+				SDKROOT = macosx;
+				SYMROOT = "$(SRCROOT)/build";
+			};
+			name = Release;
+		};
+		5D581E45CC8C9CD38CFD55E3 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = me.faulk.dotsync.tests;
+				SDKROOT = macosx;
+				SYMROOT = "$(SRCROOT)/build";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Dotsync.app/Contents/MacOS/Dotsync";
+			};
+			name = Release;
+		};
+		6E9406924964B9406645E9E9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = me.faulk.dotsync.tests;
+				SDKROOT = macosx;
+				SYMROOT = "$(SRCROOT)/build";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Dotsync.app/Contents/MacOS/Dotsync";
+			};
+			name = Debug;
+		};
+		988D57E8DA19819FD5EBD532 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				LIBRARY_SEARCH_PATHS = "$(SRCROOT)";
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				OTHER_LDFLAGS = (
+					"-ldotsync_core",
+					"-lc++",
+					"-framework",
+					Security,
+					"-framework",
+					SystemConfiguration,
+					"-framework",
+					CoreServices,
+					"-framework",
+					CoreFoundation,
+				);
+				OTHER_SWIFT_FLAGS = "-Xcc -fmodule-map-file=$(SRCROOT)/Generated/dotsync_coreFFI.modulemap";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.9;
+			};
+			name = Release;
+		};
+		A631F964EC52B16C0E34A53E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				LIBRARY_SEARCH_PATHS = "$(SRCROOT)";
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				OTHER_LDFLAGS = (
+					"-ldotsync_core",
+					"-lc++",
+					"-framework",
+					Security,
+					"-framework",
+					SystemConfiguration,
+					"-framework",
+					CoreServices,
+					"-framework",
+					CoreFoundation,
+				);
+				OTHER_SWIFT_FLAGS = "-Xcc -fmodule-map-file=$(SRCROOT)/Generated/dotsync_coreFFI.modulemap";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.9;
+			};
+			name = Debug;
+		};
+		C011244B31B1F20AB5F3AA79 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Dotsync;
+				INFOPLIST_KEY_LSUIElement = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = me.faulk.dotsync;
+				PRODUCT_NAME = Dotsync;
+				SDKROOT = macosx;
+				SYMROOT = "$(SRCROOT)/build";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		2313C49DF8BA6D7449087CA4 /* Build configuration list for PBXProject "Dotsync" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A631F964EC52B16C0E34A53E /* Debug */,
+				988D57E8DA19819FD5EBD532 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		56808D8107E4F29A2F852F46 /* Build configuration list for PBXNativeTarget "DotsyncTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6E9406924964B9406645E9E9 /* Debug */,
+				5D581E45CC8C9CD38CFD55E3 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		94D78F5B2FDFCCFBE6447D9C /* Build configuration list for PBXNativeTarget "Dotsync" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C011244B31B1F20AB5F3AA79 /* Debug */,
+				18AC3B821A0218C7C99B3AB9 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 253E33C7F31158637007FA65 /* Project object */;
+}

@@ -1,0 +1,35 @@
+# dotsync tool template. One file per tool; drop a new *.toml here to add a tool.
+#   name         unique tool name (store folder: store/<name>/)
+#   [install]    method = brew_cask | brew_formula (with name) | script (command, env) | none
+#   [check]      how to detect it is installed: app = "<bundle>", path = "<path>" or command = "<sh>"
+#   [[config]]   live = path on this Mac (~ ok); store = path inside store/<name>/
+#                strategy = "link" (default, symlink) or "copy"
+#                kind = "file" | "dir" (optional, inferred); import_from = name in an old backup folder
+
+name = "zsh"
+description = "zsh with Oh My Zsh: .zshrc and powerlevel10k config"
+
+# Unattended: do not launch zsh, do not chsh, never overwrite an existing .zshrc.
+[install]
+method = "script"
+command = 'sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"'
+
+[install.env]
+RUNZSH = "no"
+CHSH = "no"
+KEEP_ZSHRC = "yes"
+
+[check]
+path = "~/.oh-my-zsh"
+
+[[config]]
+live = "~/.zshrc"
+store = "zshrc"
+kind = "file"
+import_from = "zsh.zshrc"
+
+[[config]]
+live = "~/.p10k.zsh"
+store = "p10k.zsh"
+kind = "file"
+import_from = "zsh.p10k.zsh"
