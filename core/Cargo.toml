@@ -1,6 +1,6 @@
 [package]
 name = "dotsync-core"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 license = "MIT"
 description = "dotsync core: dotfile store, link engine, installer, targets and sync engine"
