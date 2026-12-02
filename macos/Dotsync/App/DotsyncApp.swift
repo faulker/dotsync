@@ -9,12 +9,16 @@ struct DotsyncApp: App {
     // `body` on every status change, which makes SwiftUI tear down and re-add the menu
     // bar item. Only the views below observe it.
     @State private var model: AppModel
+    @State private var updater: Updater
 
-    /// Builds the model and hands it to the app delegate for screenshot runs.
+    /// Builds the model and updater and hands them to the app delegate.
     init() {
         let model = AppModel(client: DotsyncApp.makeClient())
+        let updater = Updater()
         _model = State(initialValue: model)
+        _updater = State(initialValue: updater)
         AppDelegate.model = model
+        AppDelegate.updater = updater
     }
 
     /// Builds the live core client, falling back to an unavailable client that reports the error.
@@ -38,7 +42,7 @@ struct DotsyncApp: App {
         // A plain Window rather than a Settings scene: macOS 14+ ignores the
         // showSettingsWindow: selector, so a menu bar app can't open Settings scenes reliably.
         Window("Settings", id: "settings") {
-            SettingsView(model: model)
+            SettingsView(model: model, updater: updater)
         }
         .defaultSize(width: 760, height: 560)
 
@@ -71,8 +75,10 @@ struct MenuBarIcon: View {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The app model, set from `DotsyncApp.init` before launch finishes.
     static var model: AppModel?
+    /// The updater, set from `DotsyncApp.init` before launch finishes.
+    static var updater: Updater?
 
-    /// Starts tracking windows, then shows the preview windows for a screenshot run.
+    /// Starts tracking windows and the updater, then shows the preview windows for a screenshot run.
     func applicationDidFinishLaunching(_ notification: Notification) {
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(windowsChanged(_:)),
@@ -80,11 +86,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         center.addObserver(self, selector: #selector(windowsChanged(_:)),
                            name: NSWindow.willCloseNotification, object: nil)
 
+        // Debug builds (local dev and the test host) never update themselves, so a
+        // dev build in macos/build is not replaced by a release.
+        #if !DEBUG
+        if ProcessInfo.processInfo.environment["DOTSYNC_PREVIEW"] != "1" {
+            Task { @MainActor in Self.updater?.start() }
+        }
+        #endif
+
         guard ProcessInfo.processInfo.environment["DOTSYNC_PREVIEW"] == "1",
               let model = Self.model else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             Self.present("Popover", MenuContentView(model: model), NSSize(width: 380, height: 560))
-            Self.present("Settings", SettingsView(model: model), NSSize(width: 760, height: 560))
+            Self.present("Settings", SettingsView(model: model, updater: Self.updater ?? Updater()), NSSize(width: 760, height: 560))
             Self.present("Logs", LogsView(model: model), NSSize(width: 640, height: 420))
             Self.present("Conflicts", ConflictsView(model: model), NSSize(width: 720, height: 460))
             NSApp.activate(ignoringOtherApps: true)

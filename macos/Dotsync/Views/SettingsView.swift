@@ -7,6 +7,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case sync
     case tools
     case general
+    case updates
 
     /// Sidebar label.
     var id: String { rawValue }
@@ -18,6 +19,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .sync: return "Schedule"
         case .tools: return "Tools"
         case .general: return "General"
+        case .updates: return "Updates"
         }
     }
 }
@@ -25,6 +27,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 /// Settings window: sidebar plus one section card.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
+    var updater: Updater
     @Environment(\.colorScheme) private var scheme
     @State private var section: SettingsSection = .targets
 
@@ -80,6 +83,7 @@ struct SettingsView: View {
         case .sync: SyncSection(model: model, theme: theme)
         case .tools: ToolsSection(model: model, theme: theme)
         case .general: GeneralSection(model: model, theme: theme)
+        case .updates: UpdatesSection(updater: updater, theme: theme)
         }
     }
 }
@@ -677,6 +681,69 @@ private struct GeneralSection: View {
         .onChange(of: model.settings?.machineName) { name in
             machine = name ?? ""
         }
+    }
+}
+
+/// Updates: current version, the auto-update toggle and a "Check now" button.
+private struct UpdatesSection: View {
+    @ObservedObject var updater: Updater
+    var theme: Theme
+
+    /// Version line, toggle, check button and the result of the last check.
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "Updates",
+                          detail: "Dotsync checks GitHub for new releases at launch and once a day.",
+                          theme: theme)
+            Text("Current version: \(updater.currentVersion)")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(theme.foreground)
+            Toggle("Automatically install updates", isOn: Binding(
+                get: { updater.autoUpdate },
+                set: { updater.setAutoUpdate($0) }
+            ))
+            .font(.system(size: 13))
+            .foregroundStyle(theme.foreground)
+            HStack(spacing: 8) {
+                Button("Check now") { Task { await updater.checkNow() } }
+                    .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
+                    .disabled(updater.isBusy)
+                if case .available(let release) = updater.phase {
+                    Button("Install \(release.tag)") { Task { await updater.installAvailable() } }
+                        .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
+                }
+                if updater.isBusy { ProgressView().controlSize(.small) }
+            }
+            statusText
+            if let lastCheck = updater.lastCheck {
+                Text("Last checked \(lastCheck.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.mutedForeground)
+            }
+        }
+    }
+
+    /// One line describing the current phase.
+    @ViewBuilder private var statusText: some View {
+        switch updater.phase {
+        case .idle:
+            EmptyView()
+        case .checking:
+            muted("Checking for updates...")
+        case .upToDate:
+            muted("Dotsync is up to date.")
+        case .available(let release):
+            muted("Version \(release.version) is available.")
+        case .installing(let release):
+            muted("Installing \(release.version). Dotsync will restart.")
+        case .failed(let message):
+            Text(message).font(.system(size: 12)).foregroundStyle(theme.destructive)
+        }
+    }
+
+    /// Small muted status text.
+    private func muted(_ text: String) -> some View {
+        Text(text).font(.system(size: 12)).foregroundStyle(theme.mutedForeground)
     }
 }
 

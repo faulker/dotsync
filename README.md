@@ -6,6 +6,25 @@ dotsync keeps the same tools and their configs on every Mac. A menu bar app and 
 
 Live config paths are symlinked into a store dotsync owns. Apps that break on symlinks (Numi, for example) use a copy instead. The store syncs to one folder, one S3-compatible bucket, or both. On a conflict, that one file pauses until you pick a side. Everything else keeps syncing.
 
+## Install
+
+Install the latest release (app and CLI) with one command:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/faulker/dotsync/main/install.sh | bash
+```
+
+The app goes to `/Applications` (or `~/Applications` if that isn't writable) and the CLI to `~/.local/bin`. Every download is checked against the release's `checksums-sha256.txt`. The CLI is Apple Silicon only, so Intel Macs get just the app.
+
+Pass flags after `bash -s --`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/faulker/dotsync/main/install.sh | bash -s -- --no-app
+curl -fsSL https://raw.githubusercontent.com/faulker/dotsync/main/install.sh | bash -s -- --version v1.2.3
+```
+
+`--no-cli` skips the CLI. `DOTSYNC_APP_DIR` and `DOTSYNC_BIN_DIR` change where things go. `scripts/install_test.sh` tests the script against fake release assets.
+
 ## Setup
 
 Rust (for the core and CLI) and Xcode (for the menu bar app). XcodeGen generates the Xcode project (`brew install xcodegen` if you do not have it).
@@ -261,12 +280,19 @@ The menu bar icon follows the engine: a check when idle, the sync arrows while a
 
 The popover shows the last sync time, one line per target, Sync now, and Pause or Resume. Each tool is a card with its install and link state and Install, Link, and Adopt. If Homebrew is missing, a banner offers to open Terminal with the official installer. Dotsync does not run that installer itself, because it needs an interactive sudo.
 
-Settings has four sections:
+Settings has five sections:
 
 - **Sync Targets.** Cloud storage (S3 endpoint, region, bucket, folder in bucket, path-style, and keys saved to the Keychain) and synced folders (a folder that iCloud Drive, Google Drive, Dropbox, or similar already syncs). Test connection reports success or the error.
 - **Schedule.** How often to check other Macs (default 300 seconds) and how long to wait after a local edit (default 10 seconds).
 - **Tools.** Add, edit, delete, enable or disable a template, open the templates folder, import an existing backup folder.
 - **General.** Machine name, and launch at login.
+- **Updates.** The running version, an "Automatically install updates" toggle (on by default), and Check now.
+
+### Auto-update
+
+The app checks [GitHub releases](https://github.com/faulker/dotsync/releases) at launch and once a day while auto-update is on. When it finds a newer release it downloads `Dotsync-vX.Y.Z-macos.zip`, checks it against the release's `checksums-sha256.txt`, confirms the bundle id, version and code signature (and, if the running app is Developer ID signed, the same team), then swaps the app in place and relaunches. With auto-update off, nothing runs on its own; Check now reports a new version and offers an Install button.
+
+The app has to live in a folder it can write to (such as `/Applications`) and not be running from a Gatekeeper-translocated copy. Debug builds never check on their own, so a dev build is never replaced by a release. Only the app updates itself; update the CLI from the release page.
 
 The app lives in the menu bar only. While Settings, Logs, or Conflicts is open it also shows in the Dock and Cmd+Tab, and drops back out when the last window closes.
 
