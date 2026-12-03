@@ -612,3 +612,26 @@ extension LogLevel: Comparable {
         }
     }
 }
+
+/// Which tools the settings list shows, by enabled state.
+enum ToolFilter: String, CaseIterable, Identifiable {
+    case all = "All"
+    case enabled = "Enabled"
+    case disabled = "Disabled"
+
+    var id: String { rawValue }
+
+    /// Tools matching this filter whose name contains `query` (case-insensitive; blank matches all).
+    func apply(_ tools: [ToolInfo], query: String) -> [ToolInfo] {
+        let query = query.trimmingCharacters(in: .whitespaces)
+        return tools.filter { tool in
+            let stateMatches: Bool
+            switch self {
+            case .all: stateMatches = true
+            case .enabled: stateMatches = tool.enabled
+            case .disabled: stateMatches = !tool.enabled
+            }
+            return stateMatches && (query.isEmpty || tool.name.localizedCaseInsensitiveContains(query))
+        }
+    }
+}

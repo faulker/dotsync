@@ -9,6 +9,10 @@ struct MenuContentView: View {
 
     /// Colors for the current appearance.
     private var theme: Theme { Theme(scheme) }
+    /// Measured height of the tool cards, used to size their scroll area.
+    @State private var toolListHeight: CGFloat = 0
+    /// Tallest the tool list grows before it scrolls.
+    private static let maxToolListHeight: CGFloat = 420
 
     /// Popover layout.
     var body: some View {
@@ -149,18 +153,29 @@ struct MenuContentView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(theme.mutedForeground)
             }
-            ForEach(model.tools.filter(\.enabled), id: \.name) { tool in
-                toolRow(tool)
-            }
-            if !available.isEmpty {
-                Text("Available")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(theme.mutedForeground)
-                    .padding(.top, 4)
-                ForEach(available, id: \.name) { tool in
-                    toolRow(tool)
+            // The popover sizes to its content, so the scroll area takes the cards'
+            // measured height up to a cap instead of collapsing.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(model.tools.filter(\.enabled), id: \.name) { tool in
+                        toolRow(tool)
+                    }
+                    if !available.isEmpty {
+                        Text("Available")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(theme.mutedForeground)
+                            .padding(.top, 4)
+                        ForEach(available, id: \.name) { tool in
+                            toolRow(tool)
+                        }
+                    }
                 }
+                .background(GeometryReader { proxy in
+                    Color.clear.preference(key: ToolListHeightKey.self, value: proxy.size.height)
+                })
             }
+            .frame(height: min(toolListHeight, Self.maxToolListHeight))
+            .onPreferenceChange(ToolListHeightKey.self) { toolListHeight = $0 }
         }
     }
 
@@ -269,5 +284,15 @@ struct MenuContentView: View {
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
         return "\"\(escaped)\""
+    }
+}
+
+/// Carries the natural height of the popover's tool cards up to their scroll area.
+private struct ToolListHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+
+    /// Keeps the largest reported height.
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }

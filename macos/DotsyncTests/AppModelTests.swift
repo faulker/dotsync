@@ -441,6 +441,21 @@ final class PopoverModelTests: XCTestCase {
 
 /// Minutes conversion and the conflict line diff.
 final class HelperTests: XCTestCase {
+    /// Search matches names case-insensitively and combines with the enabled filter.
+    func testToolFilter() {
+        func tool(_ name: String, enabled: Bool) -> ToolInfo {
+            ToolInfo(name: name, description: "", approved: true, storeFolder: name, enabled: enabled,
+                     installed: true, installMethod: "none", entries: [])
+        }
+        let tools = [tool("zed-work", enabled: true), tool("Zed-personal", enabled: false), tool("git", enabled: true)]
+        XCTAssertEqual(ToolFilter.all.apply(tools, query: "").map(\.name), ["zed-work", "Zed-personal", "git"])
+        XCTAssertEqual(ToolFilter.all.apply(tools, query: " zed ").map(\.name), ["zed-work", "Zed-personal"])
+        XCTAssertEqual(ToolFilter.enabled.apply(tools, query: "").map(\.name), ["zed-work", "git"])
+        XCTAssertEqual(ToolFilter.disabled.apply(tools, query: "").map(\.name), ["Zed-personal"])
+        XCTAssertEqual(ToolFilter.enabled.apply(tools, query: "ZED").map(\.name), ["zed-work"])
+        XCTAssertTrue(ToolFilter.disabled.apply(tools, query: "git").isEmpty)
+    }
+
     /// Minutes round up for display and must be whole and at least 1 on save.
     func testPollIntervalMinutes() {
         XCTAssertEqual(PollInterval.minutesText(seconds: 300), "5")

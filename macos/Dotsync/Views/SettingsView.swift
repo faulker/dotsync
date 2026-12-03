@@ -518,87 +518,111 @@ private struct ToolsSection: View {
     @State private var wizard: TemplateWizardModel?
     @State private var pendingDelete: String?
     @State private var reviewing: TemplateReview?
+    @State private var query = ""
+    @State private var filter: ToolFilter = .all
+
+    /// Tools left after the search text and enabled filter.
+    private var visibleTools: [ToolInfo] { filter.apply(model.tools, query: query) }
 
     /// Tool list and the two folder actions.
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(
-                title: "Tools",
-                detail: "The apps whose configs dotsync manages. Tools synced from another Mac start off: use Set up to install one and put its synced config in place. Two tools that share a config path (say zed-work and zed-personal) can't both be on for the same Mac.",
-                theme: theme
-            )
-            HStack {
-                Button("Add tool...") {
-                    wizard = TemplateWizardModel(client: model.client, onSaved: { await model.refresh() })
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                SectionHeader(
+                    title: "Tools",
+                    detail: "The apps whose configs dotsync manages. Tools synced from another Mac start off: use Set up to install one and put its synced config in place. Two tools that share a config path (say zed-work and zed-personal) can't both be on for the same Mac.",
+                    theme: theme
+                )
+                HStack {
+                    Button("Add tool...") {
+                        wizard = TemplateWizardModel(client: model.client, onSaved: { await model.refresh() })
+                    }
+                    .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
+                    Button("Open templates folder") { openTemplates() }
+                        .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
+                    Button("Import from old backup...") { importBackup() }
+                        .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
                 }
-                .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
-                Button("Open templates folder") { openTemplates() }
-                    .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
-                Button("Import from old backup...") { importBackup() }
-                    .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
-            }
-            Text("Each tool is a TOML template. Drop a new file in the templates folder to add one. Import copies configs out of an existing backup folder once, matched by each template's import_from name.")
-                .font(.system(size: 11))
-                .foregroundStyle(theme.mutedForeground)
-                .fixedSize(horizontal: false, vertical: true)
-            if model.tools.isEmpty {
-                Text("No templates yet. Open the templates folder to add one.")
-                    .font(.system(size: 12))
+                Text("Each tool is a TOML template. Drop a new file in the templates folder to add one. Import copies configs out of an existing backup folder once, matched by each template's import_from name.")
+                    .font(.system(size: 11))
                     .foregroundStyle(theme.mutedForeground)
-            }
-            ForEach(model.tools, id: \.name) { tool in
-                ShadcnCard(theme: theme) {
-                    HStack(spacing: 8) {
-                        Toggle(isOn: Binding(
-                            get: { tool.enabled },
-                            set: { value in Task { await model.setToolEnabled(tool.name, enabled: value) } }
-                        )) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(tool.name)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(theme.foreground)
-                                if !tool.description.isEmpty {
-                                    Text(tool.description)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(theme.mutedForeground)
-                                }
-                                if tool.storeFolder != tool.name {
-                                    Text("Store folder: \(tool.storeFolder)")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(theme.mutedForeground)
-                                }
-                            }
+                    .fixedSize(horizontal: false, vertical: true)
+                if model.tools.isEmpty {
+                    Text("No templates yet. Open the templates folder to add one.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(theme.mutedForeground)
+                } else {
+                    HStack(spacing: 12) {
+                        ShadcnField(label: "", text: $query, theme: theme, placeholder: "Search tools by name")
+                        Picker("", selection: $filter) {
+                            ForEach(ToolFilter.allCases) { Text($0.rawValue).tag($0) }
                         }
-                        .toggleStyle(.switch)
-                        if !tool.enabled {
-                            Button("Set up") { Task { await model.setupTool(tool.name) } }
-                                .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
-                                .disabled(model.busyTool != nil)
-                                .help(ToolAction.setup.help)
-                        } else if !tool.approved {
-                            StatusBadge(text: "needs review", theme: theme)
-                            Button("Review...") { openReview(tool.name) }
-                                .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
-                        }
-                        Button("Edit") {
-                            wizard = TemplateWizardModel(client: model.client, editing: tool.name,
-                                                         onSaved: { await model.refresh() })
-                        }
-                        .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
-                        Button("Duplicate") {
-                            wizard = TemplateWizardModel(client: model.client, duplicating: tool.name,
-                                                         takenNames: model.tools.map(\.name),
-                                                         onSaved: { await model.refresh() })
-                        }
-                        .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
-                        Button("Delete") { pendingDelete = tool.name }
-                            .buttonStyle(ShadcnButtonStyle(kind: .ghost, theme: theme))
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+                    if visibleTools.isEmpty {
+                        Text("No tools match.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(theme.mutedForeground)
                     }
                 }
+                ForEach(visibleTools, id: \.name) { tool in
+                    ShadcnCard(theme: theme) {
+                        HStack(spacing: 8) {
+                            Toggle(isOn: Binding(
+                                get: { tool.enabled },
+                                set: { value in Task { await model.setToolEnabled(tool.name, enabled: value) } }
+                            )) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(tool.name)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(theme.foreground)
+                                    if !tool.description.isEmpty {
+                                        Text(tool.description)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(theme.mutedForeground)
+                                    }
+                                    if tool.storeFolder != tool.name {
+                                        Text("Store folder: \(tool.storeFolder)")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(theme.mutedForeground)
+                                    }
+                                }
+                            }
+                            .toggleStyle(.switch)
+                            if !tool.enabled {
+                                Button("Set up") { Task { await model.setupTool(tool.name) } }
+                                    .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
+                                    .disabled(model.busyTool != nil)
+                                    .help(ToolAction.setup.help)
+                            } else if !tool.approved {
+                                StatusBadge(text: "needs review", theme: theme)
+                                Button("Review...") { openReview(tool.name) }
+                                    .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
+                            }
+                            Button("Edit") {
+                                wizard = TemplateWizardModel(client: model.client, editing: tool.name,
+                                                             onSaved: { await model.refresh() })
+                            }
+                            .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
+                            Button("Duplicate") {
+                                wizard = TemplateWizardModel(client: model.client, duplicating: tool.name,
+                                                             takenNames: model.tools.map(\.name),
+                                                             onSaved: { await model.refresh() })
+                            }
+                            .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
+                            Button("Delete") { pendingDelete = tool.name }
+                                .buttonStyle(ShadcnButtonStyle(kind: .ghost, theme: theme))
+                        }
+                    }
+                }
+                if let error = model.lastError {
+                    Text(error).font(.system(size: 12)).foregroundStyle(theme.destructive)
+                }
             }
-            if let error = model.lastError {
-                Text(error).font(.system(size: 12)).foregroundStyle(theme.destructive)
-            }
+            // Keeps the list clear of the scroll bar.
+            .padding(.trailing, 12)
         }
         .task {
             await model.refresh()
