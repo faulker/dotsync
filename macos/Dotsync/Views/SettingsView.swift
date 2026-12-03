@@ -585,6 +585,12 @@ private struct ToolsSection: View {
                                                          onSaved: { await model.refresh() })
                         }
                         .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
+                        Button("Duplicate") {
+                            wizard = TemplateWizardModel(client: model.client, duplicating: tool.name,
+                                                         takenNames: model.tools.map(\.name),
+                                                         onSaved: { await model.refresh() })
+                        }
+                        .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
                         Button("Delete") { pendingDelete = tool.name }
                             .buttonStyle(ShadcnButtonStyle(kind: .ghost, theme: theme))
                     }

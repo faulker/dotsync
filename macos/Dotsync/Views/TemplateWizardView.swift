@@ -26,7 +26,7 @@ struct TemplateWizardView: View {
         .padding(20)
         .frame(width: 640, height: 520)
         .background(theme.background)
-        .task { if !wizard.isEditing { await wizard.loadCandidates() } }
+        .task { if !wizard.isPrefilled { await wizard.loadCandidates() } }
         .onChange(of: wizard.stage) { stage in
             if stage == .done { dismiss() }
         }
@@ -37,7 +37,7 @@ struct TemplateWizardView: View {
     /// Title and the four-step indicator.
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(wizard.isEditing ? "Edit \(wizard.original ?? "tool")" : "Add tool")
+            Text(headerTitle)
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(theme.foreground)
             if wizard.stage == .editing {
@@ -55,6 +55,13 @@ struct TemplateWizardView: View {
                 }
             }
         }
+    }
+
+    /// "Edit x", "Duplicate x" or "Add tool".
+    private var headerTitle: String {
+        if let original = wizard.original { return "Edit \(original)" }
+        if let source = wizard.duplicatedFrom { return "Duplicate \(source)" }
+        return "Add tool"
     }
 
     /// Label for a step in the indicator.
@@ -110,7 +117,7 @@ struct TemplateWizardView: View {
     /// Search, discovered apps, and the name and description fields.
     private var appStep: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if wizard.isEditing {
+            if wizard.isPrefilled {
                 if let error = wizard.loadError { errorText(error) }
             } else {
                 HStack(alignment: .bottom) {
@@ -364,13 +371,15 @@ struct TemplateWizardView: View {
                 .textSelection(.enabled)
             if adopted {
                 note("Your config files now live in dotsync's store and sync from there.")
+            } else if wizard.draft.entries.isEmpty {
+                note("This tool has no config files, so there is nothing to adopt.")
             } else {
                 note("Adopt now moves your current config files into dotsync's store and replaces them with links (or keeps copies in sync). Preview first to see what would change. Nothing changes until you confirm. You can also skip and adopt later from the menu bar.")
             }
             if let error = wizard.adoptError { errorText(error) }
             if wizard.adoptBusy { note("Working...") }
-            if wizard.adoptDryRunDone && wizard.adoptReports.isEmpty {
-                note("Nothing to adopt.")
+            if wizard.adoptDryRunDone && wizard.nothingToAdopt {
+                note("Nothing to adopt. Everything is already in place.")
             }
             if !adopted && wizard.adoptDryRunDone && wizard.canConfirmAdopt {
                 Text("Preview only. Confirm adopt makes these changes:")
@@ -439,6 +448,10 @@ struct TemplateWizardView: View {
             } else if wizard.stage == .adopted {
                 Spacer()
                 Button("Done") { wizard.skipAdopt() }
+                    .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
+            } else if wizard.nothingToAdopt {
+                Spacer()
+                Button("Finish") { wizard.skipAdopt() }
                     .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
             } else {
                 Button("Skip") { wizard.skipAdopt() }

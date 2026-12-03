@@ -82,7 +82,14 @@ final class TemplateWizardModel: ObservableObject {
 
     /// Confirm is allowed only after a clean dry run that found something to adopt.
     var canConfirmAdopt: Bool {
-        adoptDryRunDone && !adoptBusy && !adoptReports.isEmpty && adoptFailures.isEmpty
+        adoptDryRunDone && !adoptBusy && !nothingToAdopt && adoptFailures.isEmpty
+    }
+
+    /// True when the tool has no files, or a clean dry run found nothing that adopt would move.
+    var nothingToAdopt: Bool {
+        if draft.entries.isEmpty { return true }
+        guard adoptDryRunDone, adoptFailures.isEmpty else { return false }
+        return !adoptReports.contains { $0.action == "adopted" }
     }
 
     /// Name of the tool being edited, or nil when adding a new one.
@@ -90,8 +97,13 @@ final class TemplateWizardModel: ObservableObject {
     /// Set when the tool being edited could not be loaded.
     @Published private(set) var loadError: String?
 
+    /// Name of the tool this new one was duplicated from, or nil.
+    let duplicatedFrom: String?
+
     /// True when the wizard edits an existing tool.
     var isEditing: Bool { original != nil }
+    /// True when the fields start from an existing tool (edit or duplicate), so app discovery is skipped.
+    var isPrefilled: Bool { original != nil || duplicatedFrom != nil }
     /// True when an edit changes the tool's name.
     var isRenamed: Bool { original.map { $0 != draft.name } ?? false }
     /// Store folder the tool used before this edit (nil when adding).
@@ -110,29 +122,50 @@ final class TemplateWizardModel: ObservableObject {
 
     /// Creates the wizard around a core client and a callback that refreshes the app's tool list.
     /// Pass `original` to edit that tool: its current template prefills every field.
+    /// Pass `duplicating` instead to start a new tool from a copy of that tool, named so it
+    /// doesn't collide with `takenNames`, with its own store folder.
     init(client: CoreClient, homeDirectory: String = NSHomeDirectory(), editing original: String? = nil,
+         duplicating source: String? = nil, takenNames: [String] = [],
          onSaved: @escaping () async -> Void) {
         self.client = client
         self.homeDirectory = homeDirectory
         self.original = original
+        self.duplicatedFrom = original == nil ? source : nil
         self.onSaved = onSaved
-        if let original { prefill(original) }
+        if let original {
+            if let existing = prefill(original) { originalFolder = existing.storeFolder ?? existing.name }
+        } else if let source, prefill(source) != nil {
+            name = Self.copyName(of: source, taken: Set(takenNames))
+            // A blank store folder defaults to the new name, so the copy never shares the original's files.
+            storeFolder = ""
+        }
     }
 
-    /// Copies an existing tool's template into the fields.
-    private func prefill(_ name: String) {
+    /// Copies an existing tool's template into the fields. Returns nil (and sets `loadError`) on failure.
+    @discardableResult
+    private func prefill(_ name: String) -> ToolDraft? {
         do {
             let existing = try client.toolDraft(name: name)
             self.name = existing.name
             descriptionText = existing.description ?? ""
             storeFolder = existing.storeFolder ?? ""
-            originalFolder = existing.storeFolder ?? existing.name
             apply(install: existing.install)
             apply(check: existing.check)
             entries = existing.entries
+            return existing
         } catch {
             loadError = AppModel.describe(error)
+            return nil
         }
+    }
+
+    /// First of `name-copy`, `name-copy-2`, ... that isn't in `taken`.
+    static func copyName(of name: String, taken: Set<String>) -> String {
+        let base = "\(name)-copy"
+        guard taken.contains(base) else { return base }
+        var n = 2
+        while taken.contains("\(base)-\(n)") { n += 1 }
+        return "\(base)-\(n)"
     }
 
     /// Waits for background work started by `next()`, `back()` or an edit on the review step.

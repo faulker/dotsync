@@ -93,8 +93,13 @@ struct ShadcnButtonStyle: ButtonStyle {
     /// Colors for the current appearance.
     var theme: Theme
 
-    /// The button body.
+    /// The button body, faded when disabled.
     func makeBody(configuration: Configuration) -> some View {
+        DimWhenDisabled { styled(configuration) }
+    }
+
+    /// The label with padding, fill and border applied.
+    private func styled(_ configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 13, weight: .medium))
             .padding(.horizontal, 12)
@@ -262,4 +267,15 @@ func formatUnix(_ unix: Int64) -> String {
 func formatBytes(_ count: UInt64) -> String {
     let clamped = Int64(min(count, UInt64(Int64.max)))
     return ByteCountFormatter.string(fromByteCount: clamped, countStyle: .file)
+}
+
+/// Fades its content when the environment says it is disabled (button styles can't read it directly).
+private struct DimWhenDisabled<Content: View>: View {
+    @Environment(\.isEnabled) private var isEnabled
+    @ViewBuilder var content: () -> Content
+
+    /// The content at half opacity while disabled.
+    var body: some View {
+        content().opacity(isEnabled ? 1 : 0.5)
+    }
 }

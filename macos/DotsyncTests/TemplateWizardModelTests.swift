@@ -27,6 +27,12 @@ final class TemplateWizardModelTests: XCTestCase {
         await model.settle()
     }
 
+    /// Like `gotoReview`, but with one config file so there is something to adopt.
+    private func gotoReviewWithFile(_ model: TemplateWizardModel) async {
+        model.addPath(live: "/Users/tester/.config/zed", isDirectory: true)
+        await gotoReview(model)
+    }
+
     /// Choosing a candidate prefills every field.
     func testChoosePrefills() {
         let model = makeModel(MockCoreClient())
@@ -171,7 +177,7 @@ final class TemplateWizardModelTests: XCTestCase {
         let mock = MockCoreClient()
         mock.previewResult = .success("toml")
         let model = makeModel(mock)
-        await gotoReview(model)
+        await gotoReviewWithFile(model)
         mock.adoptReports = { _ in [Self.report("adopted")] }
         await model.save()
         XCTAssertFalse(model.canConfirmAdopt)
@@ -194,7 +200,7 @@ final class TemplateWizardModelTests: XCTestCase {
         let mock = MockCoreClient()
         mock.previewResult = .success("toml")
         let model = makeModel(mock)
-        await gotoReview(model)
+        await gotoReviewWithFile(model)
         mock.adoptReports = { _ in [Self.report("error", detail: "live is a symlink to /gone, which does not exist")] }
         await model.save()
         await model.previewAdopt()
@@ -208,7 +214,7 @@ final class TemplateWizardModelTests: XCTestCase {
         let mock = MockCoreClient()
         mock.previewResult = .success("toml")
         let model = makeModel(mock)
-        await gotoReview(model)
+        await gotoReviewWithFile(model)
         mock.adoptReports = { dryRun in
             dryRun ? [Self.report("adopted")] : [Self.report("error", detail: "permission denied")]
         }
@@ -321,5 +327,80 @@ final class TemplateWizardModelTests: XCTestCase {
         model.storeFolder = "  "
         XCTAssertNil(model.draft.storeFolder)
         XCTAssertTrue(model.movesStoreFolder, "blank falls back to the tool name, a different folder")
+    }
+
+    /// A tool with no files offers Finish instead of adopt, and never calls adopt.
+    func testNoFilesMeansNothingToAdopt() async {
+        let mock = MockCoreClient()
+        mock.previewResult = .success("toml")
+        let model = makeModel(mock)
+        await gotoReview(model)
+        await model.save()
+        XCTAssertEqual(model.stage, .adoptOffer)
+        XCTAssertTrue(model.nothingToAdopt)
+        XCTAssertFalse(model.canConfirmAdopt)
+        model.skipAdopt()
+        XCTAssertEqual(model.stage, .done)
+        XCTAssertTrue(mock.adoptCalls.isEmpty)
+    }
+
+    /// A dry run where everything is already in place counts as nothing to adopt.
+    func testDryRunWithNothingToMoveMeansNothingToAdopt() async {
+        let mock = MockCoreClient()
+        mock.previewResult = .success("toml")
+        let model = makeModel(mock)
+        await gotoReviewWithFile(model)
+        mock.adoptReports = { _ in [Self.report("already_linked")] }
+        await model.save()
+        XCTAssertFalse(model.nothingToAdopt, "unknown until the dry run")
+        await model.previewAdopt()
+        XCTAssertTrue(model.nothingToAdopt)
+        XCTAssertFalse(model.canConfirmAdopt)
+    }
+
+    /// Builds a model that duplicates the tool "zed".
+    private func makeDuplicateModel(_ mock: MockCoreClient, taken: [String]) -> TemplateWizardModel {
+        refreshes = 0
+        return TemplateWizardModel(client: mock, homeDirectory: "/Users/tester", duplicating: "zed",
+                                   takenNames: taken) { [weak self] in
+            self?.refreshes += 1
+        }
+    }
+
+    /// Duplicating copies every field except the name and store folder, and saves as a new tool.
+    func testDuplicatePrefillsAsNewTool() async {
+        let mock = MockCoreClient()
+        mock.toolDraftResult = .success(existingDraft())
+        mock.previewResult = .success("toml")
+        let model = makeDuplicateModel(mock, taken: ["zed"])
+        XCTAssertFalse(model.isEditing)
+        XCTAssertTrue(model.isPrefilled)
+        XCTAssertEqual(model.duplicatedFrom, "zed")
+        XCTAssertEqual(model.name, "zed-copy")
+        XCTAssertNil(model.draft.storeFolder)
+        XCTAssertEqual(model.draft.description, "Zed Editor")
+        XCTAssertEqual(model.draft.install, .brewCask(name: "zed"))
+        XCTAssertEqual(model.draft.entries, existingDraft().entries)
+        XCTAssertFalse(model.movesStoreFolder)
+        model.next(); model.next(); model.next()
+        await model.settle()
+        await model.save()
+        XCTAssertEqual(mock.savedDrafts.map(\.name), ["zed-copy"])
+        XCTAssertTrue(mock.updates.isEmpty)
+    }
+
+    /// The copy name skips names already taken.
+    func testCopyNameAvoidsTakenNames() {
+        XCTAssertEqual(TemplateWizardModel.copyName(of: "zed", taken: []), "zed-copy")
+        XCTAssertEqual(TemplateWizardModel.copyName(of: "zed", taken: ["zed-copy", "zed-copy-2"]), "zed-copy-3")
+    }
+
+    /// A failed duplicate load shows the error and leaves the name blank.
+    func testDuplicateLoadFailureSetsLoadError() {
+        let mock = MockCoreClient()
+        mock.toolDraftResult = .failure(DotsyncError.Message(message: "gone"))
+        let model = makeDuplicateModel(mock, taken: [])
+        XCTAssertEqual(model.loadError, "gone")
+        XCTAssertEqual(model.name, "")
     }
 }
