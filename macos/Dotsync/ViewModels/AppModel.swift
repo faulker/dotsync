@@ -631,7 +631,55 @@ enum ToolFilter: String, CaseIterable, Identifiable {
             case .enabled: stateMatches = tool.enabled
             case .disabled: stateMatches = !tool.enabled
             }
-            return stateMatches && (query.isEmpty || tool.name.localizedCaseInsensitiveContains(query))
+            return stateMatches && (query.isEmpty
+                || tool.name.localizedCaseInsensitiveContains(query)
+                || tool.category.localizedCaseInsensitiveContains(query))
         }
+    }
+}
+
+/// Tools that share a category, for grouped lists.
+struct ToolGroup: Identifiable, Equatable {
+    /// Category name; empty for uncategorized tools.
+    let category: String
+    /// The group's tools, in their original order.
+    let tools: [ToolInfo]
+
+    var id: String { category }
+
+    /// Header text: the category, or "Other" for uncategorized tools.
+    var title: String { category.isEmpty ? "Other" : category }
+
+    /// Groups `tools` by category (case-insensitive, first spelling wins), named
+    /// categories A to Z and uncategorized last. Tool order is kept within a group.
+    static func make(_ tools: [ToolInfo]) -> [ToolGroup] {
+        var order: [String] = []
+        var names: [String: String] = [:]
+        var members: [String: [ToolInfo]] = [:]
+        for tool in tools {
+            let name = tool.category.trimmingCharacters(in: .whitespaces)
+            let key = name.lowercased()
+            if members[key] == nil {
+                order.append(key)
+                names[key] = name
+            }
+            members[key, default: []].append(tool)
+        }
+        return order
+            .sorted { a, b in
+                if a.isEmpty != b.isEmpty { return b.isEmpty }
+                return names[a]!.localizedCaseInsensitiveCompare(names[b]!) == .orderedAscending
+            }
+            .map { ToolGroup(category: names[$0]!, tools: members[$0]!) }
+    }
+
+    /// Distinct non-empty categories used by `tools`, A to Z.
+    static func categories(_ tools: [ToolInfo]) -> [String] {
+        make(tools).map(\.category).filter { !$0.isEmpty }
+    }
+
+    /// True when grouping adds anything: at least one tool has a category.
+    static func hasCategories(_ tools: [ToolInfo]) -> Bool {
+        tools.contains { !$0.category.trimmingCharacters(in: .whitespaces).isEmpty }
     }
 }

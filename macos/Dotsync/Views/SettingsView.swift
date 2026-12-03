@@ -524,6 +524,71 @@ private struct ToolsSection: View {
     /// Tools left after the search text and enabled filter.
     private var visibleTools: [ToolInfo] { filter.apply(model.tools, query: query) }
 
+    /// Visible tools grouped by category (one unnamed group when no tool has one).
+    private var visibleGroups: [ToolGroup] {
+        showsGroupHeaders ? ToolGroup.make(visibleTools) : [ToolGroup(category: "", tools: visibleTools)]
+    }
+
+    /// Category headers appear once any template sets a category.
+    private var showsGroupHeaders: Bool { ToolGroup.hasCategories(model.tools) }
+
+    /// Categories in use, offered in the wizard.
+    private var knownCategories: [String] { ToolGroup.categories(model.tools) }
+
+    /// One tool's card: toggle, details and actions.
+    private func toolCard(_ tool: ToolInfo) -> some View {
+        ShadcnCard(theme: theme) {
+            HStack(spacing: 8) {
+                Toggle(isOn: Binding(
+                    get: { tool.enabled },
+                    set: { value in Task { await model.setToolEnabled(tool.name, enabled: value) } }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(tool.name)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(theme.foreground)
+                        if !tool.description.isEmpty {
+                            Text(tool.description)
+                                .font(.system(size: 12))
+                                .foregroundStyle(theme.mutedForeground)
+                        }
+                        if tool.storeFolder != tool.name {
+                            Text("Store folder: \(tool.storeFolder)")
+                                .font(.system(size: 11))
+                                .foregroundStyle(theme.mutedForeground)
+                        }
+                    }
+                }
+                .toggleStyle(.switch)
+                if !tool.enabled {
+                    Button("Set up") { Task { await model.setupTool(tool.name) } }
+                        .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
+                        .disabled(model.busyTool != nil)
+                        .help(ToolAction.setup.help)
+                } else if !tool.approved {
+                    StatusBadge(text: "needs review", theme: theme)
+                    Button("Review...") { openReview(tool.name) }
+                        .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
+                }
+                Button("Edit") {
+                    wizard = TemplateWizardModel(client: model.client, editing: tool.name,
+                                                 knownCategories: knownCategories,
+                                                 onSaved: { await model.refresh() })
+                }
+                .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
+                Button("Duplicate") {
+                    wizard = TemplateWizardModel(client: model.client, duplicating: tool.name,
+                                                 takenNames: model.tools.map(\.name),
+                                                 knownCategories: knownCategories,
+                                                 onSaved: { await model.refresh() })
+                }
+                .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
+                Button("Delete") { pendingDelete = tool.name }
+                    .buttonStyle(ShadcnButtonStyle(kind: .ghost, theme: theme))
+            }
+        }
+    }
+
     /// Tool list and the two folder actions.
     var body: some View {
         ScrollView {
@@ -535,7 +600,8 @@ private struct ToolsSection: View {
                 )
                 HStack {
                     Button("Add tool...") {
-                        wizard = TemplateWizardModel(client: model.client, onSaved: { await model.refresh() })
+                        wizard = TemplateWizardModel(client: model.client, knownCategories: knownCategories,
+                                                     onSaved: { await model.refresh() })
                     }
                     .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
                     Button("Open templates folder") { openTemplates() }
@@ -553,7 +619,7 @@ private struct ToolsSection: View {
                         .foregroundStyle(theme.mutedForeground)
                 } else {
                     HStack(spacing: 12) {
-                        ShadcnField(label: "", text: $query, theme: theme, placeholder: "Search tools by name")
+                        ShadcnField(label: "", text: $query, theme: theme, placeholder: "Search tools by name or category")
                         Picker("", selection: $filter) {
                             ForEach(ToolFilter.allCases) { Text($0.rawValue).tag($0) }
                         }
@@ -567,54 +633,15 @@ private struct ToolsSection: View {
                             .foregroundStyle(theme.mutedForeground)
                     }
                 }
-                ForEach(visibleTools, id: \.name) { tool in
-                    ShadcnCard(theme: theme) {
-                        HStack(spacing: 8) {
-                            Toggle(isOn: Binding(
-                                get: { tool.enabled },
-                                set: { value in Task { await model.setToolEnabled(tool.name, enabled: value) } }
-                            )) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(tool.name)
-                                        .font(.system(size: 13, weight: .medium))
-                                        .foregroundStyle(theme.foreground)
-                                    if !tool.description.isEmpty {
-                                        Text(tool.description)
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(theme.mutedForeground)
-                                    }
-                                    if tool.storeFolder != tool.name {
-                                        Text("Store folder: \(tool.storeFolder)")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(theme.mutedForeground)
-                                    }
-                                }
-                            }
-                            .toggleStyle(.switch)
-                            if !tool.enabled {
-                                Button("Set up") { Task { await model.setupTool(tool.name) } }
-                                    .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
-                                    .disabled(model.busyTool != nil)
-                                    .help(ToolAction.setup.help)
-                            } else if !tool.approved {
-                                StatusBadge(text: "needs review", theme: theme)
-                                Button("Review...") { openReview(tool.name) }
-                                    .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
-                            }
-                            Button("Edit") {
-                                wizard = TemplateWizardModel(client: model.client, editing: tool.name,
-                                                             onSaved: { await model.refresh() })
-                            }
-                            .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
-                            Button("Duplicate") {
-                                wizard = TemplateWizardModel(client: model.client, duplicating: tool.name,
-                                                             takenNames: model.tools.map(\.name),
-                                                             onSaved: { await model.refresh() })
-                            }
-                            .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
-                            Button("Delete") { pendingDelete = tool.name }
-                                .buttonStyle(ShadcnButtonStyle(kind: .ghost, theme: theme))
-                        }
+                ForEach(visibleGroups) { group in
+                    if showsGroupHeaders {
+                        Text(group.title)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(theme.mutedForeground)
+                            .padding(.top, 4)
+                    }
+                    ForEach(group.tools, id: \.name) { tool in
+                        toolCard(tool)
                     }
                 }
                 if let error = model.lastError {

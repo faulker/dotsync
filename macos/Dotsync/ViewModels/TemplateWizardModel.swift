@@ -19,6 +19,12 @@ struct WizardEnvRow: Identifiable, Equatable {
     var value = ""
 }
 
+/// One editable post-install command row.
+struct WizardCommandRow: Identifiable, Equatable {
+    let id = UUID()
+    var command = ""
+}
+
 /// Wizard steps in order.
 enum WizardStep: Int, CaseIterable {
     case app, install, files, review
@@ -49,6 +55,7 @@ final class TemplateWizardModel: ObservableObject {
     @Published var name = "" { didSet { draftChanged() } }
     @Published var descriptionText = "" { didSet { draftChanged() } }
     @Published var storeFolder = "" { didSet { draftChanged() } }
+    @Published var category = "" { didSet { draftChanged() } }
     @Published private(set) var bundleId: String?
 
     // Install step
@@ -58,6 +65,7 @@ final class TemplateWizardModel: ObservableObject {
     @Published var envRows: [WizardEnvRow] = [] { didSet { draftChanged() } }
     @Published var checkKind: WizardCheckKind = .none { didSet { draftChanged() } }
     @Published var checkValue = "" { didSet { draftChanged() } }
+    @Published var postInstallRows: [WizardCommandRow] = [] { didSet { draftChanged() } }
 
     // Files step
     @Published private(set) var suggestions: [PathSuggestion] = []
@@ -100,6 +108,9 @@ final class TemplateWizardModel: ObservableObject {
     /// Name of the tool this new one was duplicated from, or nil.
     let duplicatedFrom: String?
 
+    /// Categories other tools already use, offered as quick picks.
+    let knownCategories: [String]
+
     /// True when the wizard edits an existing tool.
     var isEditing: Bool { original != nil }
     /// True when the fields start from an existing tool (edit or duplicate), so app discovery is skipped.
@@ -125,9 +136,10 @@ final class TemplateWizardModel: ObservableObject {
     /// Pass `duplicating` instead to start a new tool from a copy of that tool, named so it
     /// doesn't collide with `takenNames`, with its own store folder.
     init(client: CoreClient, homeDirectory: String = NSHomeDirectory(), editing original: String? = nil,
-         duplicating source: String? = nil, takenNames: [String] = [],
+         duplicating source: String? = nil, takenNames: [String] = [], knownCategories: [String] = [],
          onSaved: @escaping () async -> Void) {
         self.client = client
+        self.knownCategories = knownCategories
         self.homeDirectory = homeDirectory
         self.original = original
         self.duplicatedFrom = original == nil ? source : nil
@@ -149,6 +161,8 @@ final class TemplateWizardModel: ObservableObject {
             self.name = existing.name
             descriptionText = existing.description ?? ""
             storeFolder = existing.storeFolder ?? ""
+            category = existing.category ?? ""
+            postInstallRows = existing.postInstall.map { WizardCommandRow(command: $0) }
             apply(install: existing.install)
             apply(check: existing.check)
             entries = existing.entries
@@ -315,13 +329,18 @@ final class TemplateWizardModel: ObservableObject {
     var draft: ToolDraft {
         let trimmedDescription = descriptionText.trimmingCharacters(in: .whitespaces)
         let trimmedFolder = storeFolder.trimmingCharacters(in: .whitespaces)
+        let trimmedCategory = category.trimmingCharacters(in: .whitespaces)
         return ToolDraft(
             name: name.trimmingCharacters(in: .whitespaces),
             description: trimmedDescription.isEmpty ? nil : trimmedDescription,
+            category: trimmedCategory.isEmpty ? nil : trimmedCategory,
             storeFolder: trimmedFolder.isEmpty ? nil : trimmedFolder,
             install: draftInstall,
             check: draftCheck,
-            entries: entries)
+            entries: entries,
+            postInstall: postInstallRows
+                .map { $0.command.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty })
     }
 
     /// The install enum for the current method and fields.

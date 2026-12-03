@@ -247,9 +247,11 @@ final class TemplateWizardModelTests: XCTestCase {
 
     /// An existing tool as the core would return it for editing.
     private func existingDraft() -> ToolDraft {
-        ToolDraft(name: "zed", description: "Zed Editor", storeFolder: "zed-work", install: .brewCask(name: "zed"),
+        ToolDraft(name: "zed", description: "Zed Editor", category: "Editors", storeFolder: "zed-work",
+                  install: .brewCask(name: "zed"),
                   check: .app(app: "/Applications/Zed.app"),
-                  entries: [DraftEntry(live: "~/.zedrc", store: "zedrc", strategy: .copy, kind: .file)])
+                  entries: [DraftEntry(live: "~/.zedrc", store: "zedrc", strategy: .copy, kind: .file)],
+                  postInstall: ["echo one", "echo two"])
     }
 
     /// Builds an edit-mode model for the tool "zed".
@@ -271,6 +273,20 @@ final class TemplateWizardModelTests: XCTestCase {
         XCTAssertEqual(model.draft, existingDraft())
         XCTAssertEqual(model.installMethod, .brewCask)
         XCTAssertEqual(model.checkKind, .app)
+        XCTAssertEqual(model.category, "Editors")
+        XCTAssertEqual(model.postInstallRows.map(\.command), ["echo one", "echo two"])
+    }
+
+    /// Blank post-install rows and a blank category are left out of the draft.
+    func testPostInstallAndCategoryInDraft() {
+        let mock = MockCoreClient()
+        mock.toolDraftResult = .success(existingDraft())
+        let model = makeEditModel(mock)
+        model.postInstallRows.append(WizardCommandRow(command: "   "))
+        model.postInstallRows.append(WizardCommandRow(command: " echo three "))
+        XCTAssertEqual(model.draft.postInstall, ["echo one", "echo two", "echo three"])
+        model.category = "  "
+        XCTAssertNil(model.draft.category)
     }
 
     /// A failed load is shown instead of crashing or prefilling.

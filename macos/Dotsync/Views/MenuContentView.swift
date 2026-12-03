@@ -9,10 +9,13 @@ struct MenuContentView: View {
 
     /// Colors for the current appearance.
     private var theme: Theme { Theme(scheme) }
-    /// Measured height of the tool cards, used to size their scroll area.
-    @State private var toolListHeight: CGFloat = 0
-    /// Tallest the tool list grows before it scrolls.
-    private static let maxToolListHeight: CGFloat = 420
+    /// Collapsed tool groups (category keys and "available"), one per line.
+    @AppStorage("menu.collapsedToolGroups") private var collapsedStorage = ""
+
+    /// Approximate height of one tool card plus the gap after it.
+    private static let toolRowHeight: CGFloat = 60
+    /// Approximate height of a group header plus the gap after it.
+    private static let groupHeaderHeight: CGFloat = 28
 
     /// Popover layout.
     var body: some View {
@@ -140,10 +143,42 @@ struct MenuContentView: View {
         }
     }
 
-    /// One card per tool, with the actions that apply to it. Tools that are
-    /// off (such as ones synced from another Mac) are listed under "Available".
+    /// Tallest the tool list grows before it scrolls: at most 520 points, and
+    /// small enough that the whole popover stays on screen.
+    private var maxToolListHeight: CGFloat {
+        let screen = NSScreen.main?.visibleFrame.height ?? 800
+        return max(220, min(520, screen - 340))
+    }
+
+    /// Group keys the user collapsed.
+    private var collapsed: Set<String> {
+        Set(collapsedStorage.split(separator: "\n").map(String.init))
+    }
+
+    /// Collapses or expands one group.
+    private func toggleGroup(_ key: String) {
+        var next = collapsed
+        if next.contains(key) { next.remove(key) } else { next.insert(key) }
+        collapsedStorage = next.sorted().joined(separator: "\n")
+    }
+
+    /// Storage key for an enabled-tools category group.
+    private func groupKey(_ group: ToolGroup) -> String { "category:" + group.category.lowercased() }
+
+    /// One card per tool, with the actions that apply to it. Set-up tools are
+    /// grouped by category when any template has one; tools that are off (such
+    /// as ones synced from another Mac) are listed under "Available".
+    ///
+    /// A MenuBarExtra window sizes itself to its content, so a long list is put
+    /// in a scroll area with a fixed height. The height comes from the row count
+    /// rather than a measured layout, so it can never grow past the cap.
     private var toolList: some View {
+        let enabled = model.tools.filter(\.enabled)
         let available = model.tools.filter { !$0.enabled }
+        let grouped = ToolGroup.hasCategories(model.tools)
+        let groups = grouped ? ToolGroup.make(enabled) : [ToolGroup(category: "", tools: enabled)]
+        let cap = maxToolListHeight
+        let scrolls = estimatedHeight(groups: groups, grouped: grouped, available: available) > cap
         return VStack(alignment: .leading, spacing: 8) {
             Text("Tools")
                 .font(.system(size: 12, weight: .medium))
@@ -152,31 +187,82 @@ struct MenuContentView: View {
                 Text("No templates yet")
                     .font(.system(size: 12))
                     .foregroundStyle(theme.mutedForeground)
+            } else if scrolls {
+                ScrollView {
+                    toolCards(groups: groups, grouped: grouped, available: available)
+                        .padding(.trailing, 10)
+                }
+                .frame(height: cap)
+            } else {
+                toolCards(groups: groups, grouped: grouped, available: available)
             }
-            // The popover sizes to its content, so the scroll area takes the cards'
-            // measured height up to a cap instead of collapsing.
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(model.tools.filter(\.enabled), id: \.name) { tool in
+        }
+    }
+
+    /// Rough natural height of the tool cards, used only to decide when to scroll.
+    private func estimatedHeight(groups: [ToolGroup], grouped: Bool, available: [ToolInfo]) -> CGFloat {
+        let hidden = collapsed
+        var height: CGFloat = 0
+        for group in groups {
+            if grouped { height += Self.groupHeaderHeight }
+            if !grouped || !hidden.contains(groupKey(group)) {
+                height += CGFloat(group.tools.count) * Self.toolRowHeight
+            }
+        }
+        if !available.isEmpty {
+            height += Self.groupHeaderHeight + 4
+            if !hidden.contains("available") { height += CGFloat(available.count) * Self.toolRowHeight }
+        }
+        if model.busyTool != nil { height += 20 }
+        return height
+    }
+
+    /// The tool cards under their group headers.
+    private func toolCards(groups: [ToolGroup], grouped: Bool, available: [ToolInfo]) -> some View {
+        let hidden = collapsed
+        return VStack(alignment: .leading, spacing: 8) {
+            ForEach(groups) { group in
+                if grouped {
+                    groupHeader(group.title, count: group.tools.count, key: groupKey(group))
+                }
+                if !grouped || !hidden.contains(groupKey(group)) {
+                    ForEach(group.tools, id: \.name) { tool in
                         toolRow(tool)
                     }
-                    if !available.isEmpty {
-                        Text("Available")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(theme.mutedForeground)
-                            .padding(.top, 4)
-                        ForEach(available, id: \.name) { tool in
-                            toolRow(tool)
-                        }
+                }
+            }
+            if !available.isEmpty {
+                groupHeader("Available", count: available.count, key: "available")
+                    .padding(.top, 4)
+                if !hidden.contains("available") {
+                    ForEach(available, id: \.name) { tool in
+                        toolRow(tool)
                     }
                 }
-                .background(GeometryReader { proxy in
-                    Color.clear.preference(key: ToolListHeightKey.self, value: proxy.size.height)
-                })
             }
-            .frame(height: min(toolListHeight, Self.maxToolListHeight))
-            .onPreferenceChange(ToolListHeightKey.self) { toolListHeight = $0 }
         }
+    }
+
+    /// A clickable header that collapses or expands its group.
+    private func groupHeader(_ title: String, count: Int, key: String) -> some View {
+        let isCollapsed = collapsed.contains(key)
+        return Button { toggleGroup(key) } label: {
+            HStack(spacing: 5) {
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .frame(width: 10)
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                Text("\(count)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.mutedForeground.opacity(0.8))
+                Spacer()
+            }
+            .foregroundStyle(theme.mutedForeground)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(isCollapsed ? "Show \(title)" : "Hide \(title)")
     }
 
     /// One tool card: name and badges on the left, actions on the right.
@@ -284,15 +370,5 @@ struct MenuContentView: View {
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
         return "\"\(escaped)\""
-    }
-}
-
-/// Carries the natural height of the popover's tool cards up to their scroll area.
-private struct ToolListHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-
-    /// Keeps the largest reported height.
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
     }
 }

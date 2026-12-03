@@ -1,10 +1,12 @@
 # dotsync tool template. One file per tool; drop a new *.toml here to add a tool.
 #   name         unique tool name (store folder: store/<name>/)
+#   category     optional group name shown in the app (e.g. "Editors")
 #   [install]    method = brew_cask | brew_formula (with name) | script (command, env) | none
 #   [check]      how to detect it is installed: app = "<bundle>", path = "<path>" or command = "<sh>"
 #   [[config]]   live = path on this Mac (~ ok); store = path inside store/<name>/
 #                strategy = "link" (default, symlink) or "copy"
 #                kind = "file" | "dir" (optional, inferred); import_from = name in an old backup folder
+#   [[post_install]] command = "<sh>"; run in order after dotsync installs the tool
 
 name = "numi"
 description = "Numi calculator preferences"

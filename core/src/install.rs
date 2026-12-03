@@ -1,5 +1,6 @@
 //! Installer: detects whether each tool is installed and installs the
-//! missing ones via Homebrew or a script. Commands go through a
+//! missing ones via Homebrew or a script, then runs the template's
+//! `post_install` commands. Commands go through a
 //! [`CommandRunner`] so tests never touch the real system. PATH is never
 //! relied on (GUI apps lack the shell PATH), so brew is found by absolute path.
 
@@ -207,16 +208,40 @@ fn install_one(tool: &Tool, runner: &dyn CommandRunner, brew: Option<&Path>, hom
     };
     if dry_run {
         let plan = PlannedInstall { tool: tool.name.clone(), program, args, env, already_installed: false };
-        return InstallOutcome::WouldInstall(plan.command_string());
-    }
-    match runner.run(&program, &args, &env) {
-        Ok(out) if out.status_code == 0 => InstallOutcome::Installed,
-        Ok(out) => {
-            let detail = out.stderr.trim();
-            InstallOutcome::Failed(format!("exit code {}: {detail}", out.status_code))
+        let mut line = plan.command_string();
+        for p in &tool.post_install {
+            line.push_str(&format!(" && /bin/sh -c '{}'", p.command));
         }
-        Err(e) => InstallOutcome::Failed(e.to_string()),
+        return InstallOutcome::WouldInstall(line);
     }
+    if let Err(msg) = run_checked(runner, &program, &args, &env) {
+        return InstallOutcome::Failed(msg);
+    }
+    match run_post_install(tool, runner) {
+        Ok(()) => InstallOutcome::Installed,
+        Err(msg) => InstallOutcome::Failed(msg),
+    }
+}
+
+/// Runs one command, turning a non-zero exit or spawn error into a message.
+fn run_checked(runner: &dyn CommandRunner, program: &str, args: &[String], env: &BTreeMap<String, String>) -> std::result::Result<(), String> {
+    match runner.run(program, args, env) {
+        Ok(out) if out.status_code == 0 => Ok(()),
+        Ok(out) => Err(format!("exit code {}: {}", out.status_code, out.stderr.trim())),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Runs the tool's `post_install` commands in order with `sh -c`, stopping
+/// at the first failure. Only called right after a successful install.
+pub fn run_post_install(tool: &Tool, runner: &dyn CommandRunner) -> std::result::Result<(), String> {
+    for (i, p) in tool.post_install.iter().enumerate() {
+        let args = vec!["-c".to_string(), p.command.clone()];
+        run_checked(runner, "/bin/sh", &args, &BTreeMap::new()).map_err(|e| {
+            format!("installed, but post-install command {} of {} ({:?}) failed: {e}", i + 1, tool.post_install.len(), p.command)
+        })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -253,7 +278,7 @@ mod tests {
     }
 
     fn tool(name: &str, install: InstallSpec, check: Option<Check>) -> Tool {
-        Tool { name: name.into(), description: None, store_folder: None, install, check, config: vec![] }
+        Tool { name: name.into(), description: None, category: None, store_folder: None, install, check, config: vec![], post_install: vec![] }
     }
 
     fn brew() -> PathBuf {
@@ -359,6 +384,59 @@ mod tests {
         let plans = plan_install(&[&t], &r, Some(&brew()), Path::new("/h")).unwrap();
         assert!(plans[0].already_installed);
         assert_eq!(plans[0].args, vec!["install", "jq"]);
+    }
+
+    fn with_post(mut t: Tool, cmds: &[&str]) -> Tool {
+        t.post_install = cmds.iter().map(|c| crate::template::PostInstall { command: c.to_string() }).collect();
+        t
+    }
+
+    /// Post-install commands run in order after a successful install.
+    #[test]
+    fn post_install_runs_after_install() {
+        let t = with_post(tool("jq", InstallSpec::BrewFormula { name: "jq".into() }, None), &["echo one", "echo two"]);
+        let r = FakeRunner::new(vec!["list"]);
+        let res = install_all(&[&t], &r, Some(&brew()), Path::new("/h"), false);
+        assert_eq!(res[0].outcome, InstallOutcome::Installed);
+        assert_eq!(r.lines()[1..], [
+            "/opt/homebrew/bin/brew install jq".to_string(),
+            "/bin/sh -c echo one".to_string(),
+            "/bin/sh -c echo two".to_string(),
+        ]);
+    }
+
+    /// Already installed tools skip post-install; a failed install never runs it.
+    #[test]
+    fn post_install_skipped_when_not_installing() {
+        let t = with_post(tool("jq", InstallSpec::BrewFormula { name: "jq".into() }, None), &["echo hi"]);
+        let r = FakeRunner::new(vec![]);
+        install_all(&[&t], &r, Some(&brew()), Path::new("/h"), false);
+        assert_eq!(r.lines(), vec!["/opt/homebrew/bin/brew list --formula jq"]);
+
+        let r = FakeRunner::new(vec!["list", "install jq"]);
+        let res = install_all(&[&t], &r, Some(&brew()), Path::new("/h"), false);
+        assert!(matches!(res[0].outcome, InstallOutcome::Failed(_)));
+        assert!(!r.lines().iter().any(|l| l.contains("echo hi")));
+    }
+
+    /// A failing post-install command stops the rest and is reported.
+    #[test]
+    fn post_install_failure_reported() {
+        let t = with_post(tool("s", InstallSpec::Script { command: "ok".into(), env: BTreeMap::new() }, None), &["bad-cmd", "echo later"]);
+        let r = FakeRunner::new(vec!["bad-cmd"]);
+        let res = install_all(&[&t], &r, None, Path::new("/h"), false);
+        assert!(matches!(&res[0].outcome, InstallOutcome::Failed(m) if m.contains("post-install command 1 of 2")), "{:?}", res[0]);
+        assert!(!r.lines().iter().any(|l| l.contains("echo later")));
+    }
+
+    /// Dry run lists post-install commands without running them.
+    #[test]
+    fn post_install_dry_run() {
+        let t = with_post(tool("s", InstallSpec::Script { command: "ok".into(), env: BTreeMap::new() }, None), &["echo hi"]);
+        let r = FakeRunner::new(vec![]);
+        let res = install_all(&[&t], &r, None, Path::new("/h"), true);
+        assert_eq!(res[0].outcome, InstallOutcome::WouldInstall("/bin/sh -c ok && /bin/sh -c 'echo hi'".into()));
+        assert!(r.lines().is_empty());
     }
 
     /// The Homebrew one-liner matches brew.sh.

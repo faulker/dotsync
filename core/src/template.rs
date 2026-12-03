@@ -16,6 +16,9 @@ pub struct Tool {
     /// Optional human description.
     #[serde(default)]
     pub description: Option<String>,
+    /// Optional category used to group tools in the app (e.g. "Editors").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
     /// Folder inside the store (`store/<store_folder>/`). Defaults to `name`.
     /// Lets two templates (e.g. zed-work, zed-personal) keep separate copies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -28,6 +31,18 @@ pub struct Tool {
     /// Config paths this tool manages (`[[config]]` tables).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config: Vec<ConfigEntry>,
+    /// Commands run in order right after dotsync installs the tool
+    /// (`[[post_install]]` tables). Skipped when it was already installed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub post_install: Vec<PostInstall>,
+}
+
+/// One command run after a successful install.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostInstall {
+    /// Command run with `sh -c`.
+    pub command: String,
 }
 
 /// Install method, tagged by `method` in TOML.
@@ -127,6 +142,11 @@ impl Tool {
             _ => &self.name,
         }
     }
+
+    /// Trimmed category, or `None` when unset or blank.
+    pub fn category(&self) -> Option<&str> {
+        self.category.as_deref().map(str::trim).filter(|c| !c.is_empty())
+    }
 }
 
 /// True for a usable tool or store folder name (no '/', no leading '_' or '.').
@@ -149,6 +169,9 @@ pub(crate) fn validate_tool(tool: &Tool, path: &Path) -> Result<()> {
         if !valid_folder_name(f) {
             return Err(bad(path, format!("invalid store folder {f:?} (no '/', must not start with '_' or '.')")));
         }
+    }
+    if tool.post_install.iter().any(|p| p.command.trim().is_empty()) {
+        return Err(bad(path, "post_install entry has an empty `command`"));
     }
     let mut stores = BTreeSet::new();
     for e in &tool.config {
@@ -332,6 +355,30 @@ mod tests {
         let t = load_templates(d.path()).unwrap();
         assert_eq!(t.len(), 2);
         assert_eq!(t[1].install, InstallSpec::BrewFormula { name: "jq".into() });
+    }
+
+    #[test]
+    fn category_and_post_install_parse() {
+        let text = "name = \"a\"\ncategory = \" Editors \"\n[install]\nmethod = \"none\"\n[[post_install]]\ncommand = \"echo 1\"\n[[post_install]]\ncommand = \"echo 2\"\n";
+        let d = dir_with(&[("a.toml", text)]);
+        let t = &load_templates(d.path()).unwrap()[0];
+        assert_eq!(t.category(), Some("Editors"));
+        let cmds: Vec<_> = t.post_install.iter().map(|p| p.command.as_str()).collect();
+        assert_eq!(cmds, ["echo 1", "echo 2"]);
+        // Round-trips through the canonical TOML.
+        let back: Tool = toml::from_str(&toml::to_string(t).unwrap()).unwrap();
+        assert_eq!(&back, t);
+        let empty = "name = \"b\"\n[install]\nmethod = \"none\"\n[[post_install]]\ncommand = \" \"\n";
+        assert!(err_of(&[("b.toml", empty)]).contains("empty `command`"));
+    }
+
+    /// Templates without the new keys serialize exactly as before, so
+    /// existing approvals (hashes of that text) stay valid.
+    #[test]
+    fn unset_category_and_post_install_are_not_serialized() {
+        let d = dir_with(&[("a.toml", &tpl("a", "~/a", "a"))]);
+        let text = toml::to_string(&load_templates(d.path()).unwrap()[0]).unwrap();
+        assert!(!text.contains("category") && !text.contains("post_install"), "{text}");
     }
 
     #[test]

@@ -707,7 +707,7 @@ mod tests {
 
     /// Builds a tool named `t` with the given entries.
     fn tool(config: Vec<ConfigEntry>) -> Tool {
-        Tool { name: "t".into(), description: None, store_folder: None, install: InstallSpec::None, check: None, config }
+        Tool { name: "t".into(), description: None, category: None, store_folder: None, install: InstallSpec::None, check: None, config, post_install: vec![] }
     }
 
     /// Writes `content` to `path`, creating parents.

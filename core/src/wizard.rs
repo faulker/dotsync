@@ -6,7 +6,7 @@
 use crate::app::DotsyncError;
 use crate::install::{find_brew_real, CommandRunner, RealRunner};
 use crate::paths::{expand_tilde_with, Paths};
-use crate::template::{validate_tool, Check, ConfigEntry, InstallSpec, Kind, Strategy, Tool};
+use crate::template::{validate_tool, Check, ConfigEntry, InstallSpec, Kind, PostInstall, Strategy, Tool};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -88,6 +88,8 @@ pub struct ToolDraft {
     pub name: String,
     /// Optional human description.
     pub description: Option<String>,
+    /// Optional category; `None` or blank leaves the tool uncategorized.
+    pub category: Option<String>,
     /// Optional store folder name; `None` or empty uses `name`.
     pub store_folder: Option<String>,
     /// How to install the tool.
@@ -96,6 +98,9 @@ pub struct ToolDraft {
     pub check: Option<DraftCheck>,
     /// Config paths the tool manages.
     pub entries: Vec<DraftEntry>,
+    /// Commands run with `sh -c`, in order, after dotsync installs the tool.
+    /// Blank lines are dropped.
+    pub post_install: Vec<String>,
 }
 
 /// Builds a `DotsyncError` from a message.
@@ -136,7 +141,15 @@ impl TryFrom<ToolDraft> for Tool {
             .map(|e| ConfigEntry { live: e.live, store: e.store, strategy: e.strategy, kind: e.kind, import_from: None })
             .collect();
         let store_folder = d.store_folder.map(|f| f.trim().to_string()).filter(|f| !f.is_empty());
-        Ok(Tool { name: d.name, description: d.description, store_folder, install, check, config })
+        let category = d.category.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+        let post_install = d
+            .post_install
+            .into_iter()
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .map(|command| PostInstall { command })
+            .collect();
+        Ok(Tool { name: d.name, description: d.description, category, store_folder, install, check, config, post_install })
     }
 }
 
@@ -166,10 +179,12 @@ impl From<&Tool> for ToolDraft {
         ToolDraft {
             name: t.name.clone(),
             description: t.description.clone(),
+            category: t.category.clone(),
             store_folder: t.store_folder.clone(),
             install,
             check,
             entries,
+            post_install: t.post_install.iter().map(|p| p.command.clone()).collect(),
         }
     }
 }
@@ -477,11 +492,30 @@ mod tests {
         ToolDraft {
             name: name.into(),
             description: Some(format!("{name} tool")),
+            category: None,
             store_folder: None,
             install,
             check,
             entries: vec![DraftEntry { live: format!("~/.{name}rc"), store: format!("{name}rc"), strategy: Strategy::Link, kind: None }],
+            post_install: vec![],
         }
+    }
+
+    /// Category and post-install commands survive preview, load and edit;
+    /// blanks are dropped and values trimmed.
+    #[test]
+    fn category_and_post_install_round_trip() {
+        let mut d = draft("cat", DraftInstall::BrewFormula { name: "jq".into() }, None);
+        d.category = Some("  Shell ".into());
+        d.post_install = vec!["echo one".into(), "   ".into(), " echo two ".into()];
+        let tool = Tool::try_from(d.clone()).unwrap();
+        assert_eq!(tool.category.as_deref(), Some("Shell"));
+        let cmds: Vec<_> = tool.post_install.iter().map(|p| p.command.as_str()).collect();
+        assert_eq!(cmds, ["echo one", "echo two"]);
+        assert_round_trip(d);
+        let back = ToolDraft::from(&tool);
+        assert_eq!(back.category.as_deref(), Some("Shell"));
+        assert_eq!(back.post_install, vec!["echo one", "echo two"]);
     }
 
     /// Writes a hand-made template into the templates folder and reloads.

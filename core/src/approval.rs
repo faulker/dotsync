@@ -48,6 +48,9 @@ pub fn commands(tool: &Tool) -> Vec<String> {
     if let Some(Check::Command { command }) = &tool.check {
         out.push(format!("installed check: sh -c {command:?}"));
     }
+    for p in &tool.post_install {
+        out.push(format!("post-install: sh -c {:?}", p.command));
+    }
     out
 }
 
@@ -132,6 +135,16 @@ mod tests {
         assert_eq!(Approvals::load(&path).unwrap(), Some(a));
         std::fs::write(&path, "nope").unwrap();
         assert!(Approvals::load(&path).is_err());
+    }
+
+    /// Post-install commands are listed for review and change the hash.
+    #[test]
+    fn post_install_listed_and_hashed() {
+        let mut t = tool("echo hi");
+        let before = template_hash(&t).unwrap();
+        t.post_install.push(crate::template::PostInstall { command: "defaults write x y".into() });
+        assert_ne!(template_hash(&t).unwrap(), before);
+        assert!(commands(&t).iter().any(|c| c.contains("post-install") && c.contains("defaults write x y")));
     }
 
     /// The command list names the script, its env, and the check.

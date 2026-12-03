@@ -9,6 +9,7 @@ final class AppModelTests: XCTestCase {
         ToolInfo(
             name: name,
             description: "",
+            category: "",
             approved: true,
             storeFolder: name,
             enabled: true,
@@ -277,7 +278,7 @@ final class SettingsModelTests: XCTestCase {
     /// Conflicts group under the tool owning their store folder, and a group resolves together.
     func testConflictGroupsAndResolveAll() async {
         let mock = MockCoreClient()
-        mock.toolsResult = [ToolInfo(name: "zed-work", description: "", approved: true, storeFolder: "zed-w", enabled: true,
+        mock.toolsResult = [ToolInfo(name: "zed-work", description: "", category: "", approved: true, storeFolder: "zed-w", enabled: true,
                                      installed: true, installMethod: "none", entries: [])]
         mock.conflictsResult = [conflict(path: "zed-w/b.json"), conflict(path: "zed-w/a.json"), conflict(path: "loose")]
         let model = AppModel(client: mock, login: MockLoginItem(isEnabled: false))
@@ -318,7 +319,7 @@ final class SettingsModelTests: XCTestCase {
 final class PopoverModelTests: XCTestCase {
     /// A tool whose entries have the given statuses.
     private func tool(_ statuses: [String], installed: Bool = true, approved: Bool = true, enabled: Bool = true) -> ToolInfo {
-        ToolInfo(name: "t", description: "", approved: approved, storeFolder: "t", enabled: enabled, installed: installed,
+        ToolInfo(name: "t", description: "", category: "", approved: approved, storeFolder: "t", enabled: enabled, installed: installed,
                  installMethod: "brew_cask",
                  entries: statuses.map { EntryInfo(live: "/tmp/x", store: "x", strategy: "link", status: $0) })
     }
@@ -443,8 +444,8 @@ final class PopoverModelTests: XCTestCase {
 final class HelperTests: XCTestCase {
     /// Search matches names case-insensitively and combines with the enabled filter.
     func testToolFilter() {
-        func tool(_ name: String, enabled: Bool) -> ToolInfo {
-            ToolInfo(name: name, description: "", approved: true, storeFolder: name, enabled: enabled,
+        func tool(_ name: String, enabled: Bool, category: String = "") -> ToolInfo {
+            ToolInfo(name: name, description: "", category: category, approved: true, storeFolder: name, enabled: enabled,
                      installed: true, installMethod: "none", entries: [])
         }
         let tools = [tool("zed-work", enabled: true), tool("Zed-personal", enabled: false), tool("git", enabled: true)]
@@ -454,6 +455,24 @@ final class HelperTests: XCTestCase {
         XCTAssertEqual(ToolFilter.disabled.apply(tools, query: "").map(\.name), ["Zed-personal"])
         XCTAssertEqual(ToolFilter.enabled.apply(tools, query: "ZED").map(\.name), ["zed-work"])
         XCTAssertTrue(ToolFilter.disabled.apply(tools, query: "git").isEmpty)
+        let shell = [tool("zsh", enabled: true, category: "Shell"), tool("zed", enabled: true, category: "Editors")]
+        XCTAssertEqual(ToolFilter.all.apply(shell, query: "shell").map(\.name), ["zsh"])
+    }
+
+    /// Groups sort A to Z with uncategorized last, merge case-insensitively and keep tool order.
+    func testToolGroups() {
+        func tool(_ name: String, _ category: String) -> ToolInfo {
+            ToolInfo(name: name, description: "", category: category, approved: true, storeFolder: name, enabled: true,
+                     installed: true, installMethod: "none", entries: [])
+        }
+        let tools = [tool("numi", ""), tool("zsh", "Shell"), tool("zed", "Editors"), tool("fish", "shell"), tool("vim", "Editors")]
+        let groups = ToolGroup.make(tools)
+        XCTAssertEqual(groups.map(\.title), ["Editors", "Shell", "Other"])
+        XCTAssertEqual(groups.map { $0.tools.map(\.name) }, [["zed", "vim"], ["zsh", "fish"], ["numi"]])
+        XCTAssertEqual(ToolGroup.categories(tools), ["Editors", "Shell"])
+        XCTAssertTrue(ToolGroup.hasCategories(tools))
+        XCTAssertFalse(ToolGroup.hasCategories([tool("numi", " ")]))
+        XCTAssertEqual(ToolGroup.make([]), [])
     }
 
     /// Minutes round up for display and must be whole and at least 1 on save.

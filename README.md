@@ -125,17 +125,20 @@ S3 access keys are not in this file. The app saves them to the Keychain when you
 One TOML file per tool, in the templates folder (and shipped as examples in `templates/`). Adding a tool is dropping in a file. No code change.
 
 ```toml
-# name         unique tool name
-# store_folder optional store folder name (default: name), unique across tools
-# [install]    method = brew_cask | brew_formula (with name) | script (command, env) | none
-# [check]      how to detect it is installed: app, path, or command
-# [[config]]   live = path on this Mac (~ ok); store = path inside store/<store_folder>/
-#              strategy = "link" (default, symlink) or "copy"
-#              kind = "file" | "dir" (optional, inferred)
-#              import_from = filename in an old backup folder, used by import
+# name           unique tool name
+# category       optional group name shown in the menu bar and Settings
+# store_folder   optional store folder name (default: name), unique across tools
+# [install]      method = brew_cask | brew_formula (with name) | script (command, env) | none
+# [check]        how to detect it is installed: app, path, or command
+# [[config]]     live = path on this Mac (~ ok); store = path inside store/<store_folder>/
+#                strategy = "link" (default, symlink) or "copy"
+#                kind = "file" | "dir" (optional, inferred)
+#                import_from = filename in an old backup folder, used by import
+# [[post_install]] command = shell command run after dotsync installs the tool (repeatable)
 
 name = "ghostty"
 description = "Ghostty terminal config"
+category = "Terminal"
 
 [install]
 method = "brew_cask"
@@ -149,7 +152,14 @@ live = "~/Library/Application Support/com.mitchellh.ghostty/config"
 store = "config"
 kind = "file"
 import_from = "ghostty.cfg"
+
+[[post_install]]
+command = "open -a Ghostty"
 ```
+
+`category` groups tools under collapsible headers in the menu bar popover and under headings in Settings > Tools. Tools without one go under "Other". Categories are only shown once at least one template has one.
+
+`[[post_install]]` commands run with `sh -c`, in order, right after dotsync installs the tool (from Setup, Install, or `dotsync install`). They don't run when the tool was already installed, and the first one that fails stops the rest and is reported as an install failure. `dotsync install --dry-run` lists them. The wizard's Install step has an "After install" list for these.
 
 `strategy = "copy"` is for apps that rewrite their own file and would break a symlink. Numi's preferences plist is the shipped example.
 
@@ -167,7 +177,7 @@ Each tool in Settings > Tools also has **Edit**, **Duplicate** and **Delete**. D
 
 ## Template approval
 
-Templates sync between your Macs, so anyone who can write to a sync target can change one. A template can run shell commands (a `script` install or a `command` check) and decides which paths get linked. So each Mac only acts on templates it has approved.
+Templates sync between your Macs, so anyone who can write to a sync target can change one. A template can run shell commands (a `script` install, a `command` check, or `post_install` commands) and decides which paths get linked. So each Mac only acts on templates it has approved.
 
 - A template that's new on this Mac, or whose content changed (for example, edited on another Mac), shows as **needs review**. Until you approve it, dotsync runs none of its commands and won't install, adopt, link, or copy it. Its synced files still sync as data.
 - Review it from the menu bar or Settings > Tools. The review lists every command it can run, every path it touches, and the full template. Approving records a hash of exactly that content in `approved-templates.json`.
@@ -206,7 +216,7 @@ dotsync setup zed --use-synced # or --keep-local
 
 ## Menu bar and conflicts
 
-The popover's Sync card only appears once a target is set up. Each target has its own Sync button, and Sync all and Pause sit in the card header (Sync all shows when both a folder and an S3 target exist).
+The popover's tool list scrolls once it gets taller than the screen allows (at most 520 points), and category headers can be collapsed. The popover's Sync card only appears once a target is set up. Each target has its own Sync button, and Sync all and Pause sit in the card header (Sync all shows when both a folder and an S3 target exist).
 
 The Conflicts window groups conflicts by tool. Each file shows this Mac's version and the other Mac's side by side, marks the newer one, and has a "Show differences" diff for text files under 256 KB. A tool with several conflicts gets "Keep all" buttons for either side.
 

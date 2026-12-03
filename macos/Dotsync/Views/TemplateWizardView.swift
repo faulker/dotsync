@@ -139,11 +139,32 @@ struct TemplateWizardView: View {
             ShadcnField(label: "Tool name", text: bind(\.name), theme: theme,
                         help: "Lowercase with dashes. It becomes the template file name, and the store folder unless you set one below.")
             ShadcnField(label: "Description (optional)", text: bind(\.descriptionText), theme: theme)
+            categoryField
             ShadcnField(label: "Store folder (optional)", text: bind(\.storeFolder), theme: theme,
                         help: "Folder name in the synced store. Use different folders for different setups, like zed-work and zed-personal, and turn on only the right one on each Mac. Defaults to the tool name.",
                         placeholder: wizard.name.isEmpty ? "tool name" : wizard.name)
             if wizard.movesStoreFolder {
                 note("This moves the tool's store folder and relinks its files on this Mac. On your other Macs, use \"Use synced\" from the menu bar after the change syncs.")
+            }
+        }
+    }
+
+    /// Category text field with a menu of categories other tools already use.
+    private var categoryField: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ShadcnField(label: "Category (optional)", text: bind(\.category), theme: theme,
+                        help: "Groups tools in the menu bar and Settings, like Editors or Shell.",
+                        placeholder: "Uncategorized")
+            if !wizard.knownCategories.isEmpty {
+                Menu("Use an existing category") {
+                    ForEach(wizard.knownCategories, id: \.self) { name in
+                        Button(name) { wizard.category = name }
+                    }
+                }
+                .menuStyle(.button)
+                .buttonStyle(.borderless)
+                .fixedSize()
+                .font(.system(size: 12))
             }
         }
     }
@@ -224,7 +245,37 @@ struct TemplateWizardView: View {
             if wizard.checkKind != .none {
                 ShadcnField(label: "Value", text: bind(\.checkValue), theme: theme, placeholder: checkPlaceholder)
             }
+            Divider()
+            postInstallEditor
         }
+    }
+
+    /// Editable list of commands run after a successful install.
+    private var postInstallEditor: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("After install").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.foreground)
+            note("Commands run in a shell, in order, right after dotsync installs this tool. They are skipped when the tool is already installed, and a failing command stops the rest.")
+            ForEach(Array(wizard.postInstallRows.enumerated()), id: \.element.id) { index, _ in
+                HStack(spacing: 6) {
+                    ShadcnField(label: "", text: commandBinding(index), theme: theme,
+                                placeholder: "defaults write com.example.app Key -bool true")
+                    Button("Remove") { wizard.postInstallRows.remove(at: index) }
+                        .buttonStyle(ShadcnButtonStyle(kind: .ghost, theme: theme))
+                }
+            }
+            Button("Add command") { wizard.postInstallRows.append(WizardCommandRow()) }
+                .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
+        }
+    }
+
+    /// Binding to one post-install command, tolerant of the row vanishing mid-update.
+    private func commandBinding(_ index: Int) -> Binding<String> {
+        Binding(
+            get: { wizard.postInstallRows.indices.contains(index) ? wizard.postInstallRows[index].command : "" },
+            set: { value in
+                guard wizard.postInstallRows.indices.contains(index) else { return }
+                wizard.postInstallRows[index].command = value
+            })
     }
 
     /// Example value for the selected installed check, shown as a field placeholder.

@@ -3682,6 +3682,10 @@ public struct ToolDraft {
      */
     public var description: String?
     /**
+     * Optional category; `None` or blank leaves the tool uncategorized.
+     */
+    public var category: String?
+    /**
      * Optional store folder name; `None` or empty uses `name`.
      */
     public var storeFolder: String?
@@ -3697,6 +3701,11 @@ public struct ToolDraft {
      * Config paths the tool manages.
      */
     public var entries: [DraftEntry]
+    /**
+     * Commands run with `sh -c`, in order, after dotsync installs the tool.
+     * Blank lines are dropped.
+     */
+    public var postInstall: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -3708,6 +3717,9 @@ public struct ToolDraft {
          * Optional human description.
          */description: String?, 
         /**
+         * Optional category; `None` or blank leaves the tool uncategorized.
+         */category: String?, 
+        /**
          * Optional store folder name; `None` or empty uses `name`.
          */storeFolder: String?, 
         /**
@@ -3718,13 +3730,19 @@ public struct ToolDraft {
          */check: DraftCheck?, 
         /**
          * Config paths the tool manages.
-         */entries: [DraftEntry]) {
+         */entries: [DraftEntry], 
+        /**
+         * Commands run with `sh -c`, in order, after dotsync installs the tool.
+         * Blank lines are dropped.
+         */postInstall: [String]) {
         self.name = name
         self.description = description
+        self.category = category
         self.storeFolder = storeFolder
         self.install = install
         self.check = check
         self.entries = entries
+        self.postInstall = postInstall
     }
 }
 
@@ -3741,6 +3759,9 @@ extension ToolDraft: Equatable, Hashable {
         if lhs.description != rhs.description {
             return false
         }
+        if lhs.category != rhs.category {
+            return false
+        }
         if lhs.storeFolder != rhs.storeFolder {
             return false
         }
@@ -3753,16 +3774,21 @@ extension ToolDraft: Equatable, Hashable {
         if lhs.entries != rhs.entries {
             return false
         }
+        if lhs.postInstall != rhs.postInstall {
+            return false
+        }
         return true
     }
 
     public func hash(into hasher: inout Hasher) {
         hasher.combine(name)
         hasher.combine(description)
+        hasher.combine(category)
         hasher.combine(storeFolder)
         hasher.combine(install)
         hasher.combine(check)
         hasher.combine(entries)
+        hasher.combine(postInstall)
     }
 }
 
@@ -3777,20 +3803,24 @@ public struct FfiConverterTypeToolDraft: FfiConverterRustBuffer {
             try ToolDraft(
                 name: FfiConverterString.read(from: &buf), 
                 description: FfiConverterOptionString.read(from: &buf), 
+                category: FfiConverterOptionString.read(from: &buf), 
                 storeFolder: FfiConverterOptionString.read(from: &buf), 
                 install: FfiConverterTypeDraftInstall.read(from: &buf), 
                 check: FfiConverterOptionTypeDraftCheck.read(from: &buf), 
-                entries: FfiConverterSequenceTypeDraftEntry.read(from: &buf)
+                entries: FfiConverterSequenceTypeDraftEntry.read(from: &buf), 
+                postInstall: FfiConverterSequenceString.read(from: &buf)
         )
     }
 
     public static func write(_ value: ToolDraft, into buf: inout [UInt8]) {
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterOptionString.write(value.description, into: &buf)
+        FfiConverterOptionString.write(value.category, into: &buf)
         FfiConverterOptionString.write(value.storeFolder, into: &buf)
         FfiConverterTypeDraftInstall.write(value.install, into: &buf)
         FfiConverterOptionTypeDraftCheck.write(value.check, into: &buf)
         FfiConverterSequenceTypeDraftEntry.write(value.entries, into: &buf)
+        FfiConverterSequenceString.write(value.postInstall, into: &buf)
     }
 }
 
@@ -3822,6 +3852,10 @@ public struct ToolInfo {
      * Template description, empty when none.
      */
     public var description: String
+    /**
+     * Template category, empty when none.
+     */
+    public var category: String
     /**
      * Whether this Mac approved the template's current content. Unapproved
      * tools run no commands and are not installed, linked or adopted.
@@ -3858,6 +3892,9 @@ public struct ToolInfo {
          * Template description, empty when none.
          */description: String, 
         /**
+         * Template category, empty when none.
+         */category: String, 
+        /**
          * Whether this Mac approved the template's current content. Unapproved
          * tools run no commands and are not installed, linked or adopted.
          */approved: Bool, 
@@ -3878,6 +3915,7 @@ public struct ToolInfo {
          */entries: [EntryInfo]) {
         self.name = name
         self.description = description
+        self.category = category
         self.approved = approved
         self.storeFolder = storeFolder
         self.enabled = enabled
@@ -3898,6 +3936,9 @@ extension ToolInfo: Equatable, Hashable {
             return false
         }
         if lhs.description != rhs.description {
+            return false
+        }
+        if lhs.category != rhs.category {
             return false
         }
         if lhs.approved != rhs.approved {
@@ -3924,6 +3965,7 @@ extension ToolInfo: Equatable, Hashable {
     public func hash(into hasher: inout Hasher) {
         hasher.combine(name)
         hasher.combine(description)
+        hasher.combine(category)
         hasher.combine(approved)
         hasher.combine(storeFolder)
         hasher.combine(enabled)
@@ -3944,6 +3986,7 @@ public struct FfiConverterTypeToolInfo: FfiConverterRustBuffer {
             try ToolInfo(
                 name: FfiConverterString.read(from: &buf), 
                 description: FfiConverterString.read(from: &buf), 
+                category: FfiConverterString.read(from: &buf), 
                 approved: FfiConverterBool.read(from: &buf), 
                 storeFolder: FfiConverterString.read(from: &buf), 
                 enabled: FfiConverterBool.read(from: &buf), 
@@ -3956,6 +3999,7 @@ public struct FfiConverterTypeToolInfo: FfiConverterRustBuffer {
     public static func write(_ value: ToolInfo, into buf: inout [UInt8]) {
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterString.write(value.description, into: &buf)
+        FfiConverterString.write(value.category, into: &buf)
         FfiConverterBool.write(value.approved, into: &buf)
         FfiConverterString.write(value.storeFolder, into: &buf)
         FfiConverterBool.write(value.enabled, into: &buf)

@@ -63,6 +63,8 @@ pub struct ToolInfo {
     pub name: String,
     /// Template description, empty when none.
     pub description: String,
+    /// Template category, empty when none.
+    pub category: String,
     /// Whether this Mac approved the template's current content. Unapproved
     /// tools run no commands and are not installed, linked or adopted.
     pub approved: bool,
@@ -492,6 +494,7 @@ impl Dotsync {
             .map(|t| ToolInfo {
                 name: t.name.clone(),
                 description: t.description.clone().unwrap_or_default(),
+                category: t.category().unwrap_or_default().to_string(),
                 approved: inner.approvals.is_approved(t),
                 store_folder: t.store_folder().to_string(),
                 enabled: on.contains(&t.name.as_str()),

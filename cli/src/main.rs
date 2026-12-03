@@ -218,6 +218,9 @@ fn run_status(ds: &Dotsync) -> Result<bool, DotsyncError> {
         if !t.approved {
             state.push_str(&format!(" [needs review: dotsync review {}]", t.name));
         }
+        if !t.category.is_empty() {
+            state.push_str(&format!(" [{}]", t.category));
+        }
         println!("{} ({}, {}){state}", t.name, t.install_method, if t.installed { "installed" } else { "not installed" });
         for e in t.entries {
             println!("  {} [{}] {}", e.live, e.strategy, e.status);
