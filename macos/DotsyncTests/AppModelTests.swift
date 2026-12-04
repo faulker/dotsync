@@ -485,61 +485,6 @@ final class PopoverModelTests: XCTestCase {
         await model.refresh()
         XCTAssertFalse(model.usesBrandIcon)
     }
-}
-
-/// Minutes conversion and the conflict line diff.
-final class HelperTests: XCTestCase {
-    /// Search matches names case-insensitively and combines with the enabled filter.
-    func testToolFilter() {
-        func tool(_ name: String, enabled: Bool, category: String = "") -> ToolInfo {
-            ToolInfo(name: name, description: "", category: category, approved: true, storeFolder: name, enabled: enabled,
-                     installed: true, installMethod: "none", entries: [], hasSetup: false)
-        }
-        let tools = [tool("zed-work", enabled: true), tool("Zed-personal", enabled: false), tool("git", enabled: true)]
-        XCTAssertEqual(ToolFilter.all.apply(tools, query: "").map(\.name), ["zed-work", "Zed-personal", "git"])
-        XCTAssertEqual(ToolFilter.all.apply(tools, query: " zed ").map(\.name), ["zed-work", "Zed-personal"])
-        XCTAssertEqual(ToolFilter.enabled.apply(tools, query: "").map(\.name), ["zed-work", "git"])
-        XCTAssertEqual(ToolFilter.disabled.apply(tools, query: "").map(\.name), ["Zed-personal"])
-        XCTAssertEqual(ToolFilter.enabled.apply(tools, query: "ZED").map(\.name), ["zed-work"])
-        XCTAssertTrue(ToolFilter.disabled.apply(tools, query: "git").isEmpty)
-        let shell = [tool("zsh", enabled: true, category: "Shell"), tool("zed", enabled: true, category: "Editors")]
-        XCTAssertEqual(ToolFilter.all.apply(shell, query: "shell").map(\.name), ["zsh"])
-    }
-
-    /// Groups sort A to Z with uncategorized last, merge case-insensitively and keep tool order.
-    func testToolGroups() {
-        func tool(_ name: String, _ category: String) -> ToolInfo {
-            ToolInfo(name: name, description: "", category: category, approved: true, storeFolder: name, enabled: true,
-                     installed: true, installMethod: "none", entries: [], hasSetup: false)
-        }
-        let tools = [tool("numi", ""), tool("zsh", "Shell"), tool("zed", "Editors"), tool("fish", "shell"), tool("vim", "Editors")]
-        let groups = ToolGroup.make(tools)
-        XCTAssertEqual(groups.map(\.title), ["Editors", "Shell", "Other"])
-        XCTAssertEqual(groups.map { $0.tools.map(\.name) }, [["zed", "vim"], ["zsh", "fish"], ["numi"]])
-        XCTAssertEqual(ToolGroup.categories(tools), ["Editors", "Shell"])
-        XCTAssertTrue(ToolGroup.hasCategories(tools))
-        XCTAssertFalse(ToolGroup.hasCategories([tool("numi", " ")]))
-        XCTAssertEqual(ToolGroup.make([]), [])
-    }
-
-    /// Minutes round up for display and must be whole and at least 1 on save.
-    func testPollIntervalMinutes() {
-        XCTAssertEqual(PollInterval.minutesText(seconds: 300), "5")
-        XCTAssertEqual(PollInterval.minutesText(seconds: 90), "2")
-        XCTAssertEqual(PollInterval.minutesText(seconds: 10), "1")
-        XCTAssertEqual(PollInterval.seconds(minutesText: " 15 "), 900)
-        XCTAssertNil(PollInterval.seconds(minutesText: "0"))
-        XCTAssertNil(PollInterval.seconds(minutesText: "1.5"))
-    }
-
-    /// Changed lines show as a removal then an addition; others stay put.
-    func testLineDiff() {
-        let rows = LineDiff.lines(old: "a\nb\nc", new: "a\nB\nc\nd")
-        XCTAssertEqual(rows.map(\.prefix).joined(), "  - +   + ")
-        XCTAssertEqual(rows.map(\.text), ["a", "b", "B", "c", "d"])
-        XCTAssertEqual(LineDiff.lines(old: "", new: "x"), [LineDiff.Row(kind: .added, text: "x")])
-        XCTAssertTrue(LineDiff.lines(old: "", new: "").isEmpty)
-    }
 
     /// Setting up a tool with several profiles asks which one first; the pick
     /// is switched to (as synced) and setup continues. Cancel does nothing.
@@ -614,9 +559,66 @@ final class HelperTests: XCTestCase {
     func testConflictGroupsNameProfileFolders() async {
         let mock = MockCoreClient()
         mock.toolsResult = [tool(["linked"])]
-        mock.conflictsResult = [conflict(path: "t@work/a.json")]
+        mock.conflictsResult = [Conflict(targetId: "drive", path: "t@work/a.json", localHash: "l", remoteHash: "r",
+                                         localSize: 1, remoteSize: 1, remoteMachine: "other", remoteModified: 1,
+                                         localModified: 1, detectedAt: 1)]
         let model = AppModel(client: mock, login: MockLoginItem(isEnabled: false))
         await model.refresh()
         XCTAssertEqual(model.conflictGroups.map(\.title), ["t (work)"])
+    }
+}
+
+/// Minutes conversion and the conflict line diff.
+final class HelperTests: XCTestCase {
+    /// Search matches names case-insensitively and combines with the enabled filter.
+    func testToolFilter() {
+        func tool(_ name: String, enabled: Bool, category: String = "") -> ToolInfo {
+            ToolInfo(name: name, description: "", category: category, approved: true, storeFolder: name, enabled: enabled,
+                     installed: true, installMethod: "none", entries: [], hasSetup: false)
+        }
+        let tools = [tool("zed-work", enabled: true), tool("Zed-personal", enabled: false), tool("git", enabled: true)]
+        XCTAssertEqual(ToolFilter.all.apply(tools, query: "").map(\.name), ["zed-work", "Zed-personal", "git"])
+        XCTAssertEqual(ToolFilter.all.apply(tools, query: " zed ").map(\.name), ["zed-work", "Zed-personal"])
+        XCTAssertEqual(ToolFilter.enabled.apply(tools, query: "").map(\.name), ["zed-work", "git"])
+        XCTAssertEqual(ToolFilter.disabled.apply(tools, query: "").map(\.name), ["Zed-personal"])
+        XCTAssertEqual(ToolFilter.enabled.apply(tools, query: "ZED").map(\.name), ["zed-work"])
+        XCTAssertTrue(ToolFilter.disabled.apply(tools, query: "git").isEmpty)
+        let shell = [tool("zsh", enabled: true, category: "Shell"), tool("zed", enabled: true, category: "Editors")]
+        XCTAssertEqual(ToolFilter.all.apply(shell, query: "shell").map(\.name), ["zsh"])
+    }
+
+    /// Groups sort A to Z with uncategorized last, merge case-insensitively and keep tool order.
+    func testToolGroups() {
+        func tool(_ name: String, _ category: String) -> ToolInfo {
+            ToolInfo(name: name, description: "", category: category, approved: true, storeFolder: name, enabled: true,
+                     installed: true, installMethod: "none", entries: [], hasSetup: false)
+        }
+        let tools = [tool("numi", ""), tool("zsh", "Shell"), tool("zed", "Editors"), tool("fish", "shell"), tool("vim", "Editors")]
+        let groups = ToolGroup.make(tools)
+        XCTAssertEqual(groups.map(\.title), ["Editors", "Shell", "Other"])
+        XCTAssertEqual(groups.map { $0.tools.map(\.name) }, [["zed", "vim"], ["zsh", "fish"], ["numi"]])
+        XCTAssertEqual(ToolGroup.categories(tools), ["Editors", "Shell"])
+        XCTAssertTrue(ToolGroup.hasCategories(tools))
+        XCTAssertFalse(ToolGroup.hasCategories([tool("numi", " ")]))
+        XCTAssertEqual(ToolGroup.make([]), [])
+    }
+
+    /// Minutes round up for display and must be whole and at least 1 on save.
+    func testPollIntervalMinutes() {
+        XCTAssertEqual(PollInterval.minutesText(seconds: 300), "5")
+        XCTAssertEqual(PollInterval.minutesText(seconds: 90), "2")
+        XCTAssertEqual(PollInterval.minutesText(seconds: 10), "1")
+        XCTAssertEqual(PollInterval.seconds(minutesText: " 15 "), 900)
+        XCTAssertNil(PollInterval.seconds(minutesText: "0"))
+        XCTAssertNil(PollInterval.seconds(minutesText: "1.5"))
+    }
+
+    /// Changed lines show as a removal then an addition; others stay put.
+    func testLineDiff() {
+        let rows = LineDiff.lines(old: "a\nb\nc", new: "a\nB\nc\nd")
+        XCTAssertEqual(rows.map(\.prefix).joined(), "  - +   + ")
+        XCTAssertEqual(rows.map(\.text), ["a", "b", "B", "c", "d"])
+        XCTAssertEqual(LineDiff.lines(old: "", new: "x"), [LineDiff.Row(kind: .added, text: "x")])
+        XCTAssertTrue(LineDiff.lines(old: "", new: "").isEmpty)
     }
 }
