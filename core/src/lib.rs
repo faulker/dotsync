@@ -9,6 +9,7 @@ uniffi::setup_scaffolding!();
 pub mod app;
 pub mod approval;
 pub mod config;
+pub mod github;
 pub mod install;
 pub mod keychain;
 pub mod link;
@@ -85,6 +86,9 @@ pub enum Error {
     /// A sync pass or conflict resolution failed.
     #[error("sync error: {0}")]
     Sync(String),
+    /// Installing a tool failed (download, GitHub release lookup, extraction).
+    #[error("install error: {0}")]
+    Install(String),
     /// An I/O operation failed.
     #[error("I/O error at {path}: {source}")]
     Io {

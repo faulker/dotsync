@@ -39,6 +39,7 @@ struct MenuContentView: View {
         .task {
             await model.refresh()
             model.startWatching()
+            await model.checkForUpdates()
         }
     }
 

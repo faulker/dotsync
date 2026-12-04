@@ -15,8 +15,54 @@ final class AppModelTests: XCTestCase {
             enabled: true,
             installed: installed,
             installMethod: "brew_cask",
-            entries: [EntryInfo(live: "/tmp/\(name)", store: "config", strategy: "link", status: status)]
+            entries: [EntryInfo(live: "/tmp/\(name)", store: "config", strategy: "link", status: status)],
+            hasSetup: false
         )
+    }
+
+    /// An update check offers Update on the tool, is throttled, and a
+    /// successful update clears it.
+    func testUpdateCheckOffersUpdate() async {
+        let mock = MockCoreClient()
+        mock.toolsResult = [tool("rg", status: "linked")]
+        mock.checkUpdatesResult = .success([UpdateInfo(tool: "rg", installed: "v1", latest: "v2", error: "")])
+        let model = AppModel(client: mock, login: MockLoginItem(isEnabled: false))
+        await model.refresh()
+        let start = Date()
+        await model.checkForUpdates(now: start)
+        XCTAssertEqual(model.actions(for: model.tools[0]), [.update])
+        await model.checkForUpdates(now: start.addingTimeInterval(60))
+        XCTAssertEqual(mock.checkUpdatesCalls, 1, "throttled")
+        await model.checkForUpdates(force: true, now: start.addingTimeInterval(60))
+        XCTAssertEqual(mock.checkUpdatesCalls, 2)
+        await model.run(.update, on: "rg")
+        XCTAssertEqual(mock.updateToolCalls, ["rg"])
+        XCTAssertTrue(model.actions(for: model.tools[0]).isEmpty)
+    }
+
+    /// A failed update or update check shows the error.
+    func testUpdateFailuresShowError() async {
+        let mock = MockCoreClient()
+        mock.toolsResult = [tool("rg", status: "linked")]
+        mock.checkUpdatesResult = .success([UpdateInfo(tool: "rg", installed: "", latest: "", error: "rate limited")])
+        mock.updateToolOutcome = "failed"
+        let model = AppModel(client: mock, login: MockLoginItem(isEnabled: false))
+        await model.refresh()
+        await model.checkForUpdates()
+        XCTAssertEqual(model.lastError, "rg: rate limited")
+        XCTAssertTrue(model.actions(for: model.tools[0]).isEmpty)
+        await model.updateTool("rg")
+        XCTAssertEqual(model.lastError, "boom")
+    }
+
+    /// Run setup forwards to the core.
+    func testRunSetupScript() async {
+        let mock = MockCoreClient()
+        mock.toolsResult = [tool("zsh")]
+        let model = AppModel(client: mock, login: MockLoginItem(isEnabled: false))
+        await model.runSetupScript("zsh")
+        XCTAssertEqual(mock.setupScriptCalls, ["zsh"])
+        XCTAssertNil(model.lastError)
     }
 
     /// An engine status with the given state and conflict count.
@@ -279,7 +325,7 @@ final class SettingsModelTests: XCTestCase {
     func testConflictGroupsAndResolveAll() async {
         let mock = MockCoreClient()
         mock.toolsResult = [ToolInfo(name: "zed-work", description: "", category: "", approved: true, storeFolder: "zed-w", enabled: true,
-                                     installed: true, installMethod: "none", entries: [])]
+                                     installed: true, installMethod: "none", entries: [], hasSetup: false)]
         mock.conflictsResult = [conflict(path: "zed-w/b.json"), conflict(path: "zed-w/a.json"), conflict(path: "loose")]
         let model = AppModel(client: mock, login: MockLoginItem(isEnabled: false))
         await model.refresh()
@@ -321,7 +367,8 @@ final class PopoverModelTests: XCTestCase {
     private func tool(_ statuses: [String], installed: Bool = true, approved: Bool = true, enabled: Bool = true) -> ToolInfo {
         ToolInfo(name: "t", description: "", category: "", approved: approved, storeFolder: "t", enabled: enabled, installed: installed,
                  installMethod: "brew_cask",
-                 entries: statuses.map { EntryInfo(live: "/tmp/x", store: "x", strategy: "link", status: $0) })
+                 entries: statuses.map { EntryInfo(live: "/tmp/x", store: "x", strategy: "link", status: $0) },
+                 hasSetup: false)
     }
 
     /// Linked or copied tools show no buttons; each status maps to the right action.
@@ -446,7 +493,7 @@ final class HelperTests: XCTestCase {
     func testToolFilter() {
         func tool(_ name: String, enabled: Bool, category: String = "") -> ToolInfo {
             ToolInfo(name: name, description: "", category: category, approved: true, storeFolder: name, enabled: enabled,
-                     installed: true, installMethod: "none", entries: [])
+                     installed: true, installMethod: "none", entries: [], hasSetup: false)
         }
         let tools = [tool("zed-work", enabled: true), tool("Zed-personal", enabled: false), tool("git", enabled: true)]
         XCTAssertEqual(ToolFilter.all.apply(tools, query: "").map(\.name), ["zed-work", "Zed-personal", "git"])
@@ -463,7 +510,7 @@ final class HelperTests: XCTestCase {
     func testToolGroups() {
         func tool(_ name: String, _ category: String) -> ToolInfo {
             ToolInfo(name: name, description: "", category: category, approved: true, storeFolder: name, enabled: true,
-                     installed: true, installMethod: "none", entries: [])
+                     installed: true, installMethod: "none", entries: [], hasSetup: false)
         }
         let tools = [tool("numi", ""), tool("zsh", "Shell"), tool("zed", "Editors"), tool("fish", "shell"), tool("vim", "Editors")]
         let groups = ToolGroup.make(tools)

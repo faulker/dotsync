@@ -317,6 +317,11 @@ void uniffi_dotsync_core_fn_method_dotsync_approve_template(void*_Nonnull ptr, R
 int8_t uniffi_dotsync_core_fn_method_dotsync_brew_available(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_CHECK_UPDATES
+#define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_CHECK_UPDATES
+RustBuffer uniffi_dotsync_core_fn_method_dotsync_check_updates(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_CONFLICT_VERSIONS
 #define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_CONFLICT_VERSIONS
 RustBuffer uniffi_dotsync_core_fn_method_dotsync_conflict_versions(void*_Nonnull ptr, RustBuffer target_id, RustBuffer path, RustCallStatus *_Nonnull out_status
@@ -395,6 +400,11 @@ void uniffi_dotsync_core_fn_method_dotsync_resolve(void*_Nonnull ptr, RustBuffer
 #ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_RESUME
 #define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_RESUME
 void uniffi_dotsync_core_fn_method_dotsync_resume(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_RUN_SETUP_SCRIPT
+#define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_RUN_SETUP_SCRIPT
+RustBuffer uniffi_dotsync_core_fn_method_dotsync_run_setup_script(void*_Nonnull ptr, RustBuffer name, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_SAVE_TEMPLATE
@@ -500,6 +510,11 @@ void uniffi_dotsync_core_fn_method_dotsync_update_settings(void*_Nonnull ptr, Ru
 #ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_UPDATE_TEMPLATE
 #define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_UPDATE_TEMPLATE
 RustBuffer uniffi_dotsync_core_fn_method_dotsync_update_template(void*_Nonnull ptr, RustBuffer original, RustBuffer draft, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_UPDATE_TOOL
+#define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_UPDATE_TOOL
+RustBuffer uniffi_dotsync_core_fn_method_dotsync_update_tool(void*_Nonnull ptr, RustBuffer name, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_UPSERT_FOLDER_TARGET
@@ -840,6 +855,12 @@ uint16_t uniffi_dotsync_core_checksum_method_dotsync_brew_available(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_CHECK_UPDATES
+#define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_CHECK_UPDATES
+uint16_t uniffi_dotsync_core_checksum_method_dotsync_check_updates(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_CONFLICT_VERSIONS
 #define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_CONFLICT_VERSIONS
 uint16_t uniffi_dotsync_core_checksum_method_dotsync_conflict_versions(void
@@ -933,6 +954,12 @@ uint16_t uniffi_dotsync_core_checksum_method_dotsync_resolve(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_RESUME
 #define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_RESUME
 uint16_t uniffi_dotsync_core_checksum_method_dotsync_resume(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_RUN_SETUP_SCRIPT
+#define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_RUN_SETUP_SCRIPT
+uint16_t uniffi_dotsync_core_checksum_method_dotsync_run_setup_script(void
     
 );
 #endif
@@ -1059,6 +1086,12 @@ uint16_t uniffi_dotsync_core_checksum_method_dotsync_update_settings(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_UPDATE_TEMPLATE
 #define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_UPDATE_TEMPLATE
 uint16_t uniffi_dotsync_core_checksum_method_dotsync_update_template(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_UPDATE_TOOL
+#define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_UPDATE_TOOL
+uint16_t uniffi_dotsync_core_checksum_method_dotsync_update_tool(void
     
 );
 #endif

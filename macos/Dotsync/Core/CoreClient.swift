@@ -80,6 +80,12 @@ protocol CoreClient: AnyObject, Sendable {
     func setupPlan(name: String) throws -> SetupPlan
     /// Enables, installs and links an approved tool; `keepLocal` picks the side where both differ.
     func setupTool(name: String, keepLocal: Bool) throws -> [LinkReport]
+    /// Runs a tool's setup script now (again, if it already ran) and records it.
+    func runSetupScript(name: String) throws -> LinkReport
+    /// Looks for newer GitHub releases of tools installed from one (hits the network).
+    func checkUpdates() throws -> [UpdateInfo]
+    /// Installs the latest GitHub release of a tool.
+    func updateTool(name: String) throws -> InstallReport
     /// Suggests a store-relative name for a live path.
     func suggestStoreName(live: String) -> String
     /// Lists installed apps that could become templates.
@@ -197,6 +203,12 @@ final class LiveCoreClient: CoreClient, @unchecked Sendable {
         try core.setupTool(name: name, keepLocal: keepLocal)
     }
     /// Forwards to the core.
+    func runSetupScript(name: String) throws -> LinkReport { try core.runSetupScript(name: name) }
+    /// Forwards to the core.
+    func checkUpdates() throws -> [UpdateInfo] { try core.checkUpdates() }
+    /// Forwards to the core.
+    func updateTool(name: String) throws -> InstallReport { try core.updateTool(name: name) }
+    /// Forwards to the core.
     func suggestStoreName(live: String) -> String { core.suggestStoreName(live: live) }
     /// Forwards to the core.
     func discoverApps() throws -> [AppCandidate] { try core.discoverApps() }
@@ -291,6 +303,12 @@ final class FailedCoreClient: CoreClient, @unchecked Sendable {
     func setupPlan(name: String) throws -> SetupPlan { throw error }
     /// Always throws.
     func setupTool(name: String, keepLocal: Bool) throws -> [LinkReport] { throw error }
+    /// Always throws.
+    func runSetupScript(name: String) throws -> LinkReport { throw error }
+    /// Always throws.
+    func checkUpdates() throws -> [UpdateInfo] { throw error }
+    /// Always throws.
+    func updateTool(name: String) throws -> InstallReport { throw error }
     /// Empty name; the core never opened.
     func suggestStoreName(live: String) -> String { "" }
     /// Always throws.

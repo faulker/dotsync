@@ -154,3 +154,24 @@ fn second_mac_sets_up_synced_tool() {
     ok(c.path(), &["setup", "demo", "--keep-local"]);
     assert_eq!(std::fs::read_to_string(c.path().join("demo.conf")).unwrap(), "from C");
 }
+
+/// A setup script runs once on `adopt`, sees `$CONFIG_PATH`, and `run-setup`
+/// runs it again. `update --check` with no GitHub tools reports nothing.
+#[test]
+fn setup_script_runs_once_then_on_demand() {
+    let a = tempfile::tempdir().unwrap();
+    let dir = Paths::with_root(a.path()).templates_dir;
+    std::fs::create_dir_all(&dir).unwrap();
+    let tpl = format!("{TPL}[setup]\nscript = \"echo \\\"$CONFIG_PATH\\\" >> \\\"$HOME/ran.log\\\"\"\n");
+    std::fs::write(dir.join("demo.toml"), tpl).unwrap();
+    std::fs::write(a.path().join("demo.conf"), "x").unwrap();
+
+    assert!(ok(a.path(), &["adopt", "demo"]).contains("demo: setup_script"));
+    let log = a.path().join("ran.log");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("{}\n", a.path().join("demo.conf").display()));
+    ok(a.path(), &["adopt", "demo", "--force"]);
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1, "runs once per Mac");
+    ok(a.path(), &["run-setup", "demo"]);
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
+    assert!(ok(a.path(), &["update", "--check"]).contains("up to date"));
+}

@@ -43,6 +43,19 @@ pub fn commands(tool: &Tool) -> Vec<String> {
         }
         InstallSpec::BrewCask { name } => out.push(format!("install: brew install --cask {name}")),
         InstallSpec::BrewFormula { name } => out.push(format!("install: brew install {name}")),
+        InstallSpec::MultiStep { script, env } => {
+            let vars: String = env.iter().map(|(k, v)| format!("{k}={v} ")).collect();
+            out.push(format!("install multi-step: {vars}sh -e -c {script:?}"));
+        }
+        InstallSpec::Download { url, args, env } => {
+            let vars: String = env.iter().map(|(k, v)| format!("{k}={v} ")).collect();
+            out.push(format!("install download: {vars}run {url} {}", args.join(" ")).trim_end().to_string());
+        }
+        InstallSpec::GithubRelease { repo, asset, bin } => {
+            let asset = asset.as_deref().unwrap_or("auto");
+            let bin = bin.as_deref().map(|b| format!(", bin: {b}")).unwrap_or_default();
+            out.push(format!("install github release: latest of {repo} (asset: {asset}{bin})"));
+        }
         InstallSpec::None => {}
     }
     if let Some(Check::Command { command }) = &tool.check {
@@ -50,6 +63,10 @@ pub fn commands(tool: &Tool) -> Vec<String> {
     }
     for p in &tool.post_install {
         out.push(format!("post-install: sh -c {:?}", p.command));
+    }
+    if let Some(setup) = &tool.setup {
+        let vars: String = setup.env.iter().map(|(k, v)| format!("{k}={v} ")).collect();
+        out.push(format!("setup script: {vars}sh -e -c {:?}", setup.script));
     }
     out
 }
@@ -153,5 +170,22 @@ mod tests {
         let cmds = commands(&tool("echo hi"));
         assert_eq!(cmds.len(), 2);
         assert!(cmds[0].contains("echo hi") && cmds[1].contains("test -e /x"), "{cmds:?}");
+    }
+
+    /// Download, multi-step, GitHub and setup commands are listed for review.
+    #[test]
+    fn new_commands_listed() {
+        let dl: Tool = toml::from_str(
+            "name = \"d\"\n[install]\nmethod = \"download\"\nurl = \"https://x.dev/i.sh\"\n[setup]\nscript = \"echo set\"\n",
+        )
+        .unwrap();
+        let cmds = commands(&dl);
+        assert_eq!(cmds, vec!["install download: run https://x.dev/i.sh", "setup script: sh -e -c \"echo set\""]);
+        let gh: Tool =
+            toml::from_str("name = \"g\"\n[install]\nmethod = \"github_release\"\nrepo = \"o/r\"\n").unwrap();
+        assert_eq!(commands(&gh), vec!["install github release: latest of o/r (asset: auto)"]);
+        let ms: Tool =
+            toml::from_str("name = \"m\"\n[install]\nmethod = \"multi_step\"\nscript = \"a\\nb\"\n").unwrap();
+        assert!(commands(&ms)[0].starts_with("install multi-step: sh -e -c"));
     }
 }

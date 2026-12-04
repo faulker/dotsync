@@ -21,6 +21,12 @@ pub struct Paths {
     /// `<app_support>/dotsync/approved-templates.json` (this Mac's template
     /// approvals; outside the store, so it never syncs)
     pub approvals: PathBuf,
+    /// `<app_support>/dotsync/setup-done.json` (tools whose setup script ran
+    /// on this Mac; never synced)
+    pub setup_done: PathBuf,
+    /// `<app_support>/dotsync/github-releases.json` (installed GitHub release
+    /// tag and path by tool; never synced)
+    pub github_releases: PathBuf,
     /// `<home>/Library/Logs/dotsync`
     pub log_dir: PathBuf,
     /// Folders scanned for `*.app` bundles (`/Applications` and `~/Applications`,
@@ -50,6 +56,8 @@ impl Paths {
             state_db: base.join("state.db"),
             copy_hashes: base.join("copy-hashes.json"),
             approvals: base.join("approved-templates.json"),
+            setup_done: base.join("setup-done.json"),
+            github_releases: base.join("github-releases.json"),
             log_dir: root.join("Library").join("Logs").join("dotsync"),
             app_dirs: vec![root.join("Applications")],
         }
@@ -112,5 +120,7 @@ mod tests {
         assert_eq!(p.app_dirs, vec![PathBuf::from("/r/Applications")]);
         assert_eq!(p.copy_hashes, PathBuf::from("/r/Library/Application Support/dotsync/copy-hashes.json"));
         assert_eq!(p.approvals, PathBuf::from("/r/Library/Application Support/dotsync/approved-templates.json"));
+        assert_eq!(p.setup_done, PathBuf::from("/r/Library/Application Support/dotsync/setup-done.json"));
+        assert_eq!(p.github_releases, PathBuf::from("/r/Library/Application Support/dotsync/github-releases.json"));
     }
 }

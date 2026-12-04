@@ -39,6 +39,8 @@ Data lives under your home directory:
 | `~/Library/Application Support/dotsync/store/_templates/` | Tool templates. These sync with the store. |
 | `~/Library/Application Support/dotsync/config.toml` | Machine name, enabled tools, intervals, targets. |
 | `~/Library/Application Support/dotsync/approved-templates.json` | Templates this Mac has approved. Never synced. |
+| `~/Library/Application Support/dotsync/setup-done.json` | Tools whose setup script already ran on this Mac. Never synced. |
+| `~/Library/Application Support/dotsync/github-releases.json` | Release tag and install path of tools installed from GitHub. Never synced. |
 | `~/Library/Application Support/dotsync/state.db` | Last-synced hash of each file, per target. |
 | `~/Library/Logs/dotsync/sync.log` | JSON log lines, rotated by size. |
 
@@ -128,8 +130,11 @@ One TOML file per tool, in the templates folder (and shipped as examples in `tem
 # name           unique tool name
 # category       optional group name shown in the menu bar and Settings
 # store_folder   optional store folder name (default: name), unique across tools
-# [install]      method = brew_cask | brew_formula (with name) | script (command, env) | none
+# [install]      method = brew_cask | brew_formula (with name) | script (command, env)
+#                | multi_step (script, env) | download (url, args, env)
+#                | github_release (repo, asset, bin) | none
 # [check]        how to detect it is installed: app, path, or command
+# [setup]        optional script (and env) run once per Mac after the configs are in place
 # [[config]]     live = path on this Mac (~ ok); store = path inside store/<store_folder>/
 #                strategy = "link" (default, symlink) or "copy"
 #                kind = "file" | "dir" (optional, inferred)
@@ -159,13 +164,52 @@ command = "open -a Ghostty"
 
 `category` groups tools under collapsible headers in the menu bar popover and under headings in Settings > Tools. Tools without one go under "Other". Categories are only shown once at least one template has one.
 
-`[[post_install]]` commands run with `sh -c`, in order, right after dotsync installs the tool (from Setup, Install, or `dotsync install`). They don't run when the tool was already installed, and the first one that fails stops the rest and is reported as an install failure. `dotsync install --dry-run` lists them. The wizard's Install step has an "After install" list for these.
+`[[post_install]]` commands run with `sh -c`, in order, right after dotsync installs the tool (from Setup, Install, or `dotsync install`). They don't run when the tool was already installed, and the first one that fails stops the rest and is reported as an install failure. `dotsync install --dry-run` lists them. The wizard's Install step has an "After install" list for these. Use `post_install` for steps tied to installing the app, and a `[setup]` script (below) for steps that need the configs in place.
 
 `strategy = "copy"` is for apps that rewrite their own file and would break a symlink. Numi's preferences plist is the shipped example.
 
 A script install can set environment variables. The zsh template runs the Oh My Zsh installer with `RUNZSH=no`, `CHSH=no`, and `KEEP_ZSHRC=yes`.
 
 Store paths must be relative, unique per tool, and must not escape the store with `..`.
+
+### Install methods
+
+- `script` runs one command with `sh -c`.
+- `multi_step` runs a multiline `script` with `sh -e`, so it stops at the first failing line.
+- `download` fetches an `https://` URL and runs the file. A `.pkg` opens in Installer (`open -W`), a `.sh` runs with `sh`, and anything else is made executable and run. `args` go to the downloaded file.
+- `github_release` installs the latest release of `repo` (`owner/name`). dotsync picks the asset for this Mac's architecture by name (darwin, macos, apple, arm64, aarch64, x86_64, universal), skipping checksum files. Set `asset` to a glob like `"*-aarch64-apple-darwin.tar.gz"` when the automatic pick is wrong. Archives (`.tar.gz`, `.tgz`, `.tar.xz`, `.zip`, `.dmg`) are unpacked. An `.app` goes to `~/Applications`, a `.pkg` opens in Installer, and a lone program goes to `~/.local/bin`. Set `bin` when the release holds several programs. Without a `[check]`, the tool counts as installed when its recorded release is still in place.
+
+```toml
+[install]
+method = "github_release"
+repo = "BurntSushi/ripgrep"
+bin = "rg"
+```
+
+dotsync remembers which release tag it installed. The app checks for newer releases when the menu opens (at most every 6 hours) and from **Check for tool updates** in Settings > Tools, and then shows an **Update** button on the tool. On the CLI, `dotsync update --check` lists them and `dotsync update [tool]` installs them.
+
+### Setup scripts and variables
+
+A `[setup]` script runs once per Mac, after `dotsync setup` or `adopt` has put the tool's configs in place. It runs with `sh -e`. dotsync records that it ran in `setup-done.json`, so it won't run again. Use **Run setup** in Settings > Tools, or `dotsync run-setup <tool>`, to run it again.
+
+```toml
+[setup]
+script = """
+mkdir -p ~/.config/example
+ln -sf "${CONFIG_PATH_2}" ~/.config/example/extra.toml
+"""
+```
+
+Scripts in `script`, `multi_step`, `download` and `[setup]` get these environment variables:
+
+| Variable | Value |
+| --- | --- |
+| `CONFIG_PATH` | The first `[[config]]` entry's live path on this Mac, with `~` expanded |
+| `CONFIG_PATH_1`, `CONFIG_PATH_2`, ... | Each entry's live path, in the order they appear |
+| `TOOL_NAME` | The tool's name |
+| `HOME` | The home directory (the test root under `--root`) |
+
+These win over an `env` entry with the same name.
 
 ### Separate setups for the same app
 
@@ -177,7 +221,7 @@ Each tool in Settings > Tools also has **Edit**, **Duplicate** and **Delete**. D
 
 ## Template approval
 
-Templates sync between your Macs, so anyone who can write to a sync target can change one. A template can run shell commands (a `script` install, a `command` check, or `post_install` commands) and decides which paths get linked. So each Mac only acts on templates it has approved.
+Templates sync between your Macs, so anyone who can write to a sync target can change one. A template can run shell commands (an install script or download, a GitHub release, a `command` check, `post_install` commands, or a `[setup]` script) and decides which paths get linked. So each Mac only acts on templates it has approved.
 
 - A template that's new on this Mac, or whose content changed (for example, edited on another Mac), shows as **needs review**. Until you approve it, dotsync runs none of its commands and won't install, adopt, link, or copy it. Its synced files still sync as data.
 - Review it from the menu bar or Settings > Tools. The review lists every command it can run, every path it touches, and the full template. Approving records a hash of exactly that content in `approved-templates.json`.
@@ -288,6 +332,8 @@ dotsync adopt TOOL [--force] [--dry-run]
 dotsync unlink [--dry-run] [TOOL]
 dotsync import FOLDER [--dry-run]
 dotsync setup TOOL [--keep-local|--use-synced]
+dotsync run-setup TOOL
+dotsync update [--check] [TOOL]
 dotsync status
 dotsync sync
 dotsync conflicts

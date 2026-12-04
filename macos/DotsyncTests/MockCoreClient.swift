@@ -45,6 +45,13 @@ final class MockCoreClient: CoreClient, @unchecked Sendable {
     /// Plan `setupPlan` returns; nil means no choices.
     var setupPlanResult: SetupPlan?
     private(set) var setupCalls: [(name: String, keepLocal: Bool)] = []
+    /// What `checkUpdates` returns.
+    var checkUpdatesResult: Result<[UpdateInfo], Error> = .success([])
+    private(set) var checkUpdatesCalls = 0
+    /// Outcome `updateTool` reports ("installed" or "failed").
+    var updateToolOutcome = "installed"
+    private(set) var updateToolCalls: [String] = []
+    private(set) var setupScriptCalls: [String] = []
     var versionsResult: Result<ConflictVersions, Error> = .success(
         ConflictVersions(local: "a\nb", remote: "a\nc", localMissing: false, remoteMissing: false, binary: false))
     private(set) var versionsCalls: [String] = []
@@ -92,6 +99,21 @@ final class MockCoreClient: CoreClient, @unchecked Sendable {
         setupCalls.append((name, keepLocal))
         if let index = toolsResult.firstIndex(where: { $0.name == name }) { toolsResult[index].enabled = true }
         return []
+    }
+    /// Records the call.
+    func runSetupScript(name: String) throws -> LinkReport {
+        setupScriptCalls.append(name)
+        return LinkReport(tool: name, live: "", action: "setup_script", detail: "")
+    }
+    /// Counts calls and returns the canned result.
+    func checkUpdates() throws -> [UpdateInfo] {
+        checkUpdatesCalls += 1
+        return try checkUpdatesResult.get()
+    }
+    /// Records the call and reports `updateToolOutcome`.
+    func updateTool(name: String) throws -> InstallReport {
+        updateToolCalls.append(name)
+        return InstallReport(tool: name, outcome: updateToolOutcome, detail: updateToolOutcome == "installed" ? "v2" : "boom")
     }
     /// Records the approval and marks the tool approved.
     func approveTemplate(name: String, hash: String) throws {

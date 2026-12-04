@@ -114,6 +114,19 @@ enum Command {
         #[arg(long)]
         use_synced: bool,
     },
+    /// Run a tool's setup script now (again, if it already ran on this Mac).
+    RunSetup {
+        /// Tool name.
+        tool: String,
+    },
+    /// Update tools installed from GitHub releases to their latest release.
+    Update {
+        /// Only this tool (default: every tool with a newer release).
+        tool: Option<String>,
+        /// Only list available updates; install nothing.
+        #[arg(long)]
+        check: bool,
+    },
     /// Run one sync pass against all targets.
     Sync,
     /// List unresolved sync conflicts.
@@ -203,7 +216,8 @@ fn print_links(reports: &[dotsync_core::app::LinkReport]) -> bool {
     for r in reports {
         failed |= r.action == "error";
         let detail = if r.detail.is_empty() { String::new() } else { format!(" ({})", r.detail) };
-        println!("{}: {} {}{detail}", r.tool, r.live, r.action);
+        let live = if r.live.is_empty() { String::new() } else { format!("{} ", r.live) };
+        println!("{}: {live}{}{detail}", r.tool, r.action);
     }
     failed
 }
@@ -307,6 +321,8 @@ fn run(ds: &Dotsync, command: Command) -> Result<bool, DotsyncError> {
             }
             Ok(!print_links(&ds.setup_tool(tool, keep_local)?))
         }
+        Command::RunSetup { tool } => Ok(!print_links(&[ds.run_setup_script(tool)?])),
+        Command::Update { tool, check } => run_update(ds, tool, check),
         Command::Sync => {
             ds.sync_now()?;
             let st = ds.status()?;
@@ -349,6 +365,43 @@ fn run(ds: &Dotsync, command: Command) -> Result<bool, DotsyncError> {
 }
 
 /// Executes a `target` subcommand.
+/// Lists or installs newer GitHub releases (one tool, or every outdated one).
+fn run_update(ds: &Dotsync, tool: Option<String>, check: bool) -> Result<bool, DotsyncError> {
+    let mut ok = true;
+    let names: Vec<String> = if check || tool.is_none() {
+        let mut names = Vec::new();
+        for u in ds.check_updates()? {
+            if !u.error.is_empty() {
+                ok = false;
+                println!("{}: update check FAILED: {}", u.tool, u.error);
+            } else if tool.as_deref().is_none_or(|t| t == u.tool) {
+                println!("{}: {} -> {}", u.tool, u.installed, u.latest);
+                names.push(u.tool);
+            }
+        }
+        if names.is_empty() && ok {
+            println!("everything is up to date");
+        }
+        names
+    } else {
+        tool.into_iter().collect()
+    };
+    if check {
+        return Ok(ok);
+    }
+    for name in names {
+        let r = ds.update_tool(name)?;
+        if r.outcome == "installed" {
+            println!("{}: updated to {}", r.tool, r.detail);
+        } else {
+            ok = false;
+            println!("{}: update FAILED: {}", r.tool, r.detail);
+        }
+    }
+    Ok(ok)
+}
+
+/// Runs a `target` subcommand.
 fn run_target(ds: &Dotsync, command: TargetCommand) -> Result<bool, DotsyncError> {
     match command {
         TargetCommand::Add(AddCommand::Folder { id, path }) => ds.upsert_folder_target(id, path)?,

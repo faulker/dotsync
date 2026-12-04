@@ -218,10 +218,14 @@ struct TemplateWizardView: View {
                 Text("Homebrew cask").tag(WizardInstallMethod.brewCask)
                 Text("Homebrew formula").tag(WizardInstallMethod.brewFormula)
                 Text("Script").tag(WizardInstallMethod.script)
+                Text("Multi-step script").tag(WizardInstallMethod.multiStep)
+                Text("Download and run").tag(WizardInstallMethod.download)
+                Text("GitHub release").tag(WizardInstallMethod.githubRelease)
                 Text("None").tag(WizardInstallMethod.none)
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.menu)
             .labelsHidden()
+            .fixedSize()
             switch wizard.installMethod {
             case .brewCask, .brewFormula:
                 ShadcnField(label: "Package name", text: bind(\.packageName), theme: theme)
@@ -229,6 +233,26 @@ struct TemplateWizardView: View {
                 ShadcnField(label: "Command", text: bind(\.scriptCommand), theme: theme,
                             help: "Runs in a shell when you choose Install on this tool.")
                 envEditor
+            case .multiStep:
+                ShadcnTextArea(label: "Script", text: bind(\.multiStepScript), theme: theme,
+                               help: "Runs line by line in a shell and stops at the first failing line. \(Self.variablesHelp)")
+                envEditor
+            case .download:
+                ShadcnField(label: "URL", text: bind(\.downloadURL), theme: theme,
+                            help: "https only. A .pkg opens Installer, a .sh runs in a shell, anything else runs as a program.",
+                            placeholder: "https://example.com/install.sh")
+                ShadcnField(label: "Arguments", text: bind(\.downloadArgs), theme: theme,
+                            help: "Passed to the downloaded file, separated by spaces.")
+                envEditor
+            case .githubRelease:
+                ShadcnField(label: "Repository", text: bind(\.githubRepo), theme: theme,
+                            help: "Installs the latest release for this Mac. Apps go to ~/Applications, programs to ~/.local/bin.",
+                            placeholder: "owner/name")
+                ShadcnField(label: "Asset pattern (optional)", text: bind(\.githubAsset), theme: theme,
+                            help: "Picks the download when the automatic choice is wrong. * and ? work as wildcards.",
+                            placeholder: "*-aarch64-apple-darwin.tar.gz")
+                ShadcnField(label: "Program name (optional)", text: bind(\.githubBin), theme: theme,
+                            help: "Which program to install when the release holds several.")
             case .none:
                 note("dotsync will not install this tool. It only syncs its files.")
             }
@@ -247,8 +271,16 @@ struct TemplateWizardView: View {
             }
             Divider()
             postInstallEditor
+            Divider()
+            ShadcnTextArea(label: "Setup script (optional)", text: bind(\.setupScript), theme: theme,
+                           help: "Runs once on each Mac after the tool's files are in place. \(Self.variablesHelp)",
+                           height: 80)
         }
     }
+
+    /// Explains the variables scripts can use.
+    private static let variablesHelp =
+        "Use ${CONFIG_PATH} for the first file's path on this Mac, or ${CONFIG_PATH_1}, ${CONFIG_PATH_2}... for each file in order."
 
     /// Editable list of commands run after a successful install.
     private var postInstallEditor: some View {

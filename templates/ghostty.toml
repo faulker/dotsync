@@ -1,7 +1,9 @@
 # dotsync tool template. One file per tool; drop a new *.toml here to add a tool.
 #   name         unique tool name (store folder: store/<name>/)
 #   category     optional group name shown in the app (e.g. "Editors")
-#   [install]    method = brew_cask | brew_formula (with name) | script (command, env) | none
+#   [install]    method = brew_cask | brew_formula (with name) | script (command, env)
+#                | multi_step (script, env) | download (url, args, env) | github_release (repo, asset, bin) | none
+#   [setup]      optional script run once per Mac after configs are in place; sees $CONFIG_PATH, $CONFIG_PATH_1...
 #   [check]      how to detect it is installed: app = "<bundle>", path = "<path>" or command = "<sh>"
 #   [[config]]   live = path on this Mac (~ ok); store = path inside store/<name>/
 #                strategy = "link" (default, symlink) or "copy"

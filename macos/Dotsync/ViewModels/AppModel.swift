@@ -12,6 +12,8 @@ enum ToolAction: String, CaseIterable, Identifiable {
     case review
     /// Turn on a tool synced from another Mac: review if needed, install, link.
     case setup
+    /// Install a newer GitHub release.
+    case update
 
     var id: String { rawValue }
 
@@ -23,6 +25,7 @@ enum ToolAction: String, CaseIterable, Identifiable {
         case .useSynced: return "Use synced"
         case .review: return "Review"
         case .setup: return "Set up"
+        case .update: return "Update"
         }
     }
 
@@ -34,6 +37,7 @@ enum ToolAction: String, CaseIterable, Identifiable {
         case .useSynced: return "Replace this Mac's config with the synced copy (the old one is backed up)"
         case .review: return "This template is new or was changed on another Mac. Check what it runs before dotsync uses it"
         case .setup: return "Install this tool on this Mac and use your synced config"
+        case .update: return "Install the latest release of this tool"
         }
     }
 }
@@ -73,6 +77,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var setupChoice: SetupPlan?
     /// Tool whose setup continues once its review is approved.
     private(set) var pendingSetup: String?
+    /// Newer GitHub releases by tool name, from the last update check.
+    @Published private(set) var updates: [String: UpdateInfo] = [:]
+    /// When tool updates were last checked, to throttle background checks.
+    private(set) var lastUpdateCheck: Date?
+    /// Background update checks run at most this often.
+    static let updateCheckInterval: TimeInterval = 6 * 60 * 60
     /// Last sync time seen from the engine, to refresh after a pass.
     private var lastSeenSync: Int64?
 
@@ -168,6 +178,7 @@ final class AppModel: ObservableObject {
         let statuses = Set(tool.entries.map(\.status))
         if !statuses.isDisjoint(with: ["missing_store", "conflict"]) { actions.append(.adopt) }
         if !statuses.isDisjoint(with: ["conflict", "missing_live", "wrong_target", "stale"]) { actions.append(.useSynced) }
+        if tool.installed, let update = updates[tool.name], !update.latest.isEmpty { actions.append(.update) }
         return actions
     }
 
@@ -179,6 +190,43 @@ final class AppModel: ObservableObject {
         case .useSynced: await linkTool(tool)
         case .review: requestReview(tool)
         case .setup: await setupTool(tool)
+        case .update: await updateTool(tool)
+        }
+    }
+
+    /// Checks for newer GitHub releases. Without `force`, skips when the last
+    /// check was under `updateCheckInterval` ago. Per-tool check failures are
+    /// shown in `lastError`.
+    func checkForUpdates(force: Bool = false, now: Date = Date()) async {
+        if !force, let last = lastUpdateCheck, now.timeIntervalSince(last) < Self.updateCheckInterval { return }
+        lastUpdateCheck = now
+        let client = self.client
+        let result = await Task.detached { Result { try client.checkUpdates() } }.value
+        switch result {
+        case .success(let infos):
+            updates = Dictionary(infos.filter { $0.error.isEmpty }.map { ($0.tool, $0) }, uniquingKeysWith: { a, _ in a })
+            let failed = infos.filter { !$0.error.isEmpty }
+            if !failed.isEmpty {
+                lastError = failed.map { "\($0.tool): \($0.error)" }.joined(separator: "\n")
+            }
+        case .failure(let error):
+            lastError = Self.describe(error)
+        }
+    }
+
+    /// Installs the latest release of a GitHub release tool, then refreshes.
+    func updateTool(_ name: String) async {
+        await runTool(name, action: "Updating") { client in
+            let report = try client.updateTool(name: name)
+            if report.outcome != "installed" { throw DotsyncError.Message(message: report.detail) }
+        }
+        if lastError == nil { updates[name] = nil }
+    }
+
+    /// Runs a tool's setup script now, then refreshes.
+    func runSetupScript(_ name: String) async {
+        await runTool(name, action: "Running setup") { client in
+            _ = try client.runSetupScript(name: name)
         }
     }
 
@@ -561,7 +609,7 @@ final class AppModel: ObservableObject {
     nonisolated static func throwOnFailedRows(_ reports: [LinkReport]) throws {
         let failed = reports.filter { $0.action == "error" }
         guard !failed.isEmpty else { return }
-        let lines = failed.map { "\($0.live): \($0.detail)" }
+        let lines = failed.map { $0.live.isEmpty ? $0.detail : "\($0.live): \($0.detail)" }
         throw DotsyncError.Message(message: lines.joined(separator: "\n"))
     }
 

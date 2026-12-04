@@ -251,7 +251,8 @@ final class TemplateWizardModelTests: XCTestCase {
                   install: .brewCask(name: "zed"),
                   check: .app(app: "/Applications/Zed.app"),
                   entries: [DraftEntry(live: "~/.zedrc", store: "zedrc", strategy: .copy, kind: .file)],
-                  postInstall: ["echo one", "echo two"])
+                  postInstall: ["echo one", "echo two"],
+                  setupScript: "echo \"$CONFIG_PATH\"", setupEnv: [EnvVar(key: "K", value: "v")])
     }
 
     /// Builds an edit-mode model for the tool "zed".
@@ -403,6 +404,46 @@ final class TemplateWizardModelTests: XCTestCase {
         await model.save()
         XCTAssertEqual(mock.savedDrafts.map(\.name), ["zed-copy"])
         XCTAssertTrue(mock.updates.isEmpty)
+    }
+
+    /// Edit keeps the setup script and its env; clearing the script drops it.
+    func testSetupScriptPrefillsAndClears() {
+        let mock = MockCoreClient()
+        mock.toolDraftResult = .success(existingDraft())
+        let model = makeEditModel(mock)
+        XCTAssertEqual(model.setupScript, "echo \"$CONFIG_PATH\"")
+        XCTAssertEqual(model.draft.setupScript, "echo \"$CONFIG_PATH\"")
+        XCTAssertEqual(model.draft.setupEnv, [EnvVar(key: "K", value: "v")])
+        model.setupScript = "  \n"
+        XCTAssertNil(model.draft.setupScript)
+    }
+
+    /// The new install methods build drafts from their fields and prefill back.
+    func testNewInstallMethodsRoundTrip() {
+        let model = TemplateWizardModel(client: MockCoreClient()) {}
+        model.installMethod = .multiStep
+        model.multiStepScript = "echo 1\necho 2"
+        model.envRows = [WizardEnvRow(key: "A", value: "1")]
+        XCTAssertEqual(model.draft.install, .multiStep(script: "echo 1\necho 2", env: [EnvVar(key: "A", value: "1")]))
+        model.installMethod = .download
+        model.downloadURL = "https://x.dev/i.sh"
+        model.downloadArgs = "-y  --quiet"
+        XCTAssertEqual(model.draft.install, .download(url: "https://x.dev/i.sh", args: ["-y", "--quiet"],
+                                                      env: [EnvVar(key: "A", value: "1")]))
+        model.installMethod = .githubRelease
+        model.githubRepo = "o/r"
+        XCTAssertEqual(model.draft.install, .githubRelease(repo: "o/r", asset: nil, bin: nil))
+        model.githubBin = "rg"
+        XCTAssertEqual(model.draft.install, .githubRelease(repo: "o/r", asset: nil, bin: "rg"))
+
+        let mock = MockCoreClient()
+        var draft = existingDraft()
+        draft.install = .githubRelease(repo: "o/r", asset: "*.zip", bin: nil)
+        mock.toolDraftResult = .success(draft)
+        let edit = makeEditModel(mock)
+        XCTAssertEqual(edit.installMethod, .githubRelease)
+        XCTAssertEqual(edit.githubAsset, "*.zip")
+        XCTAssertEqual(edit.draft.install, draft.install)
     }
 
     /// The copy name skips names already taken.

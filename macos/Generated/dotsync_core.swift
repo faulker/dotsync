@@ -525,7 +525,8 @@ fileprivate struct FfiConverterString: FfiConverter {
 public protocol DotsyncProtocol: AnyObject, Sendable {
     
     /**
-     * Moves existing live files of `tool` into the store and links them back.
+     * Moves existing live files of `tool` into the store and links them
+     * back, then runs its setup script if it has not run on this Mac yet.
      */
     func adopt(tool: String, force: Bool, dryRun: Bool) throws  -> [LinkReport]
     
@@ -539,6 +540,12 @@ public protocol DotsyncProtocol: AnyObject, Sendable {
      * Whether Homebrew is installed.
      */
     func brewAvailable()  -> Bool
+    
+    /**
+     * Looks for newer GitHub releases of the enabled, approved tools that
+     * dotsync installed from a release. Hits the network.
+     */
+    func checkUpdates() throws  -> [UpdateInfo]
     
     /**
      * Both sides of an open conflict as text, for a diff preview.
@@ -628,6 +635,12 @@ public protocol DotsyncProtocol: AnyObject, Sendable {
      * Resumes syncing.
      */
     func resume() throws 
+    
+    /**
+     * Runs `name`'s setup script now (again, if it ran before) and records
+     * it as done. Fails when the tool has no setup script or it fails.
+     */
+    func runSetupScript(name: String) throws  -> LinkReport
     
     /**
      * Writes a validated draft to `<templates_dir>/<name>.toml` (never
@@ -753,6 +766,12 @@ public protocol DotsyncProtocol: AnyObject, Sendable {
     func updateTemplate(original: String, draft: ToolDraft) throws  -> String
     
     /**
+     * Installs the latest GitHub release of `name` even though an older one
+     * is installed. The report's detail is the new tag or the error.
+     */
+    func updateTool(name: String) throws  -> InstallReport
+    
+    /**
      * Adds or replaces a folder target (`~` is expanded when used).
      */
     func upsertFolderTarget(id: String, path: String) throws 
@@ -844,7 +863,8 @@ public static func withKeychain(root: String?, keychainService: String)throws  -
 
     
     /**
-     * Moves existing live files of `tool` into the store and links them back.
+     * Moves existing live files of `tool` into the store and links them
+     * back, then runs its setup script if it has not run on this Mac yet.
      */
 open func adopt(tool: String, force: Bool, dryRun: Bool)throws  -> [LinkReport]  {
     return try  FfiConverterSequenceTypeLinkReport.lift(try rustCallWithError(FfiConverterTypeDotsyncError_lift) {
@@ -874,6 +894,17 @@ open func approveTemplate(name: String, hash: String)throws   {try rustCallWithE
 open func brewAvailable() -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
     uniffi_dotsync_core_fn_method_dotsync_brew_available(self.uniffiClonePointer(),$0
+    )
+})
+}
+    
+    /**
+     * Looks for newer GitHub releases of the enabled, approved tools that
+     * dotsync installed from a release. Hits the network.
+     */
+open func checkUpdates()throws  -> [UpdateInfo]  {
+    return try  FfiConverterSequenceTypeUpdateInfo.lift(try rustCallWithError(FfiConverterTypeDotsyncError_lift) {
+    uniffi_dotsync_core_fn_method_dotsync_check_updates(self.uniffiClonePointer(),$0
     )
 })
 }
@@ -1058,6 +1089,18 @@ open func resume()throws   {try rustCallWithError(FfiConverterTypeDotsyncError_l
     uniffi_dotsync_core_fn_method_dotsync_resume(self.uniffiClonePointer(),$0
     )
 }
+}
+    
+    /**
+     * Runs `name`'s setup script now (again, if it ran before) and records
+     * it as done. Fails when the tool has no setup script or it fails.
+     */
+open func runSetupScript(name: String)throws  -> LinkReport  {
+    return try  FfiConverterTypeLinkReport_lift(try rustCallWithError(FfiConverterTypeDotsyncError_lift) {
+    uniffi_dotsync_core_fn_method_dotsync_run_setup_script(self.uniffiClonePointer(),
+        FfiConverterString.lower(name),$0
+    )
+})
 }
     
     /**
@@ -1296,6 +1339,18 @@ open func updateTemplate(original: String, draft: ToolDraft)throws  -> String  {
     uniffi_dotsync_core_fn_method_dotsync_update_template(self.uniffiClonePointer(),
         FfiConverterString.lower(original),
         FfiConverterTypeToolDraft_lower(draft),$0
+    )
+})
+}
+    
+    /**
+     * Installs the latest GitHub release of `name` even though an older one
+     * is installed. The report's detail is the new tag or the error.
+     */
+open func updateTool(name: String)throws  -> InstallReport  {
+    return try  FfiConverterTypeInstallReport_lift(try rustCallWithError(FfiConverterTypeDotsyncError_lift) {
+    uniffi_dotsync_core_fn_method_dotsync_update_tool(self.uniffiClonePointer(),
+        FfiConverterString.lower(name),$0
     )
 })
 }
@@ -3706,6 +3761,15 @@ public struct ToolDraft {
      * Blank lines are dropped.
      */
     public var postInstall: [String]
+    /**
+     * Script run once per Mac after the configs are first in place; `None`
+     * or blank means no setup script.
+     */
+    public var setupScript: String?
+    /**
+     * Extra environment variables for the setup script.
+     */
+    public var setupEnv: [EnvVar]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -3734,7 +3798,14 @@ public struct ToolDraft {
         /**
          * Commands run with `sh -c`, in order, after dotsync installs the tool.
          * Blank lines are dropped.
-         */postInstall: [String]) {
+         */postInstall: [String], 
+        /**
+         * Script run once per Mac after the configs are first in place; `None`
+         * or blank means no setup script.
+         */setupScript: String?, 
+        /**
+         * Extra environment variables for the setup script.
+         */setupEnv: [EnvVar]) {
         self.name = name
         self.description = description
         self.category = category
@@ -3743,6 +3814,8 @@ public struct ToolDraft {
         self.check = check
         self.entries = entries
         self.postInstall = postInstall
+        self.setupScript = setupScript
+        self.setupEnv = setupEnv
     }
 }
 
@@ -3777,6 +3850,12 @@ extension ToolDraft: Equatable, Hashable {
         if lhs.postInstall != rhs.postInstall {
             return false
         }
+        if lhs.setupScript != rhs.setupScript {
+            return false
+        }
+        if lhs.setupEnv != rhs.setupEnv {
+            return false
+        }
         return true
     }
 
@@ -3789,6 +3868,8 @@ extension ToolDraft: Equatable, Hashable {
         hasher.combine(check)
         hasher.combine(entries)
         hasher.combine(postInstall)
+        hasher.combine(setupScript)
+        hasher.combine(setupEnv)
     }
 }
 
@@ -3808,7 +3889,9 @@ public struct FfiConverterTypeToolDraft: FfiConverterRustBuffer {
                 install: FfiConverterTypeDraftInstall.read(from: &buf), 
                 check: FfiConverterOptionTypeDraftCheck.read(from: &buf), 
                 entries: FfiConverterSequenceTypeDraftEntry.read(from: &buf), 
-                postInstall: FfiConverterSequenceString.read(from: &buf)
+                postInstall: FfiConverterSequenceString.read(from: &buf), 
+                setupScript: FfiConverterOptionString.read(from: &buf), 
+                setupEnv: FfiConverterSequenceTypeEnvVar.read(from: &buf)
         )
     }
 
@@ -3821,6 +3904,8 @@ public struct FfiConverterTypeToolDraft: FfiConverterRustBuffer {
         FfiConverterOptionTypeDraftCheck.write(value.check, into: &buf)
         FfiConverterSequenceTypeDraftEntry.write(value.entries, into: &buf)
         FfiConverterSequenceString.write(value.postInstall, into: &buf)
+        FfiConverterOptionString.write(value.setupScript, into: &buf)
+        FfiConverterSequenceTypeEnvVar.write(value.setupEnv, into: &buf)
     }
 }
 
@@ -3874,13 +3959,17 @@ public struct ToolInfo {
      */
     public var installed: Bool
     /**
-     * brew_cask, brew_formula, script or none.
+     * brew_cask, brew_formula, script, multi_step, download, github_release or none.
      */
     public var installMethod: String
     /**
      * Managed paths.
      */
     public var entries: [EntryInfo]
+    /**
+     * Whether the template has a `[setup]` script.
+     */
+    public var hasSetup: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -3908,11 +3997,14 @@ public struct ToolInfo {
          * Whether the tool is installed (false when the check fails).
          */installed: Bool, 
         /**
-         * brew_cask, brew_formula, script or none.
+         * brew_cask, brew_formula, script, multi_step, download, github_release or none.
          */installMethod: String, 
         /**
          * Managed paths.
-         */entries: [EntryInfo]) {
+         */entries: [EntryInfo], 
+        /**
+         * Whether the template has a `[setup]` script.
+         */hasSetup: Bool) {
         self.name = name
         self.description = description
         self.category = category
@@ -3922,6 +4014,7 @@ public struct ToolInfo {
         self.installed = installed
         self.installMethod = installMethod
         self.entries = entries
+        self.hasSetup = hasSetup
     }
 }
 
@@ -3959,6 +4052,9 @@ extension ToolInfo: Equatable, Hashable {
         if lhs.entries != rhs.entries {
             return false
         }
+        if lhs.hasSetup != rhs.hasSetup {
+            return false
+        }
         return true
     }
 
@@ -3972,6 +4068,7 @@ extension ToolInfo: Equatable, Hashable {
         hasher.combine(installed)
         hasher.combine(installMethod)
         hasher.combine(entries)
+        hasher.combine(hasSetup)
     }
 }
 
@@ -3992,7 +4089,8 @@ public struct FfiConverterTypeToolInfo: FfiConverterRustBuffer {
                 enabled: FfiConverterBool.read(from: &buf), 
                 installed: FfiConverterBool.read(from: &buf), 
                 installMethod: FfiConverterString.read(from: &buf), 
-                entries: FfiConverterSequenceTypeEntryInfo.read(from: &buf)
+                entries: FfiConverterSequenceTypeEntryInfo.read(from: &buf), 
+                hasSetup: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -4006,6 +4104,7 @@ public struct FfiConverterTypeToolInfo: FfiConverterRustBuffer {
         FfiConverterBool.write(value.installed, into: &buf)
         FfiConverterString.write(value.installMethod, into: &buf)
         FfiConverterSequenceTypeEntryInfo.write(value.entries, into: &buf)
+        FfiConverterBool.write(value.hasSetup, into: &buf)
     }
 }
 
@@ -4022,6 +4121,119 @@ public func FfiConverterTypeToolInfo_lift(_ buf: RustBuffer) throws -> ToolInfo 
 #endif
 public func FfiConverterTypeToolInfo_lower(_ value: ToolInfo) -> RustBuffer {
     return FfiConverterTypeToolInfo.lower(value)
+}
+
+
+/**
+ * A newer GitHub release than the one installed by dotsync.
+ */
+public struct UpdateInfo {
+    /**
+     * Tool name.
+     */
+    public var tool: String
+    /**
+     * Installed tag.
+     */
+    public var installed: String
+    /**
+     * Latest tag (empty when the check failed).
+     */
+    public var latest: String
+    /**
+     * Why the check failed; empty on success.
+     */
+    public var error: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Tool name.
+         */tool: String, 
+        /**
+         * Installed tag.
+         */installed: String, 
+        /**
+         * Latest tag (empty when the check failed).
+         */latest: String, 
+        /**
+         * Why the check failed; empty on success.
+         */error: String) {
+        self.tool = tool
+        self.installed = installed
+        self.latest = latest
+        self.error = error
+    }
+}
+
+#if compiler(>=6)
+extension UpdateInfo: Sendable {}
+#endif
+
+
+extension UpdateInfo: Equatable, Hashable {
+    public static func ==(lhs: UpdateInfo, rhs: UpdateInfo) -> Bool {
+        if lhs.tool != rhs.tool {
+            return false
+        }
+        if lhs.installed != rhs.installed {
+            return false
+        }
+        if lhs.latest != rhs.latest {
+            return false
+        }
+        if lhs.error != rhs.error {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(tool)
+        hasher.combine(installed)
+        hasher.combine(latest)
+        hasher.combine(error)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeUpdateInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UpdateInfo {
+        return
+            try UpdateInfo(
+                tool: FfiConverterString.read(from: &buf), 
+                installed: FfiConverterString.read(from: &buf), 
+                latest: FfiConverterString.read(from: &buf), 
+                error: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: UpdateInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.tool, into: &buf)
+        FfiConverterString.write(value.installed, into: &buf)
+        FfiConverterString.write(value.latest, into: &buf)
+        FfiConverterString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeUpdateInfo_lift(_ buf: RustBuffer) throws -> UpdateInfo {
+    return try FfiConverterTypeUpdateInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeUpdateInfo_lower(_ value: UpdateInfo) -> RustBuffer {
+    return FfiConverterTypeUpdateInfo.lower(value)
 }
 
 // Note that we don't yet support `indirect` for enums.
@@ -4341,6 +4553,45 @@ public enum DraftInstall {
          */env: [EnvVar]
     )
     /**
+     * A multiline shell script run with `sh -e`.
+     */
+    case multiStep(
+        /**
+         * Script body.
+         */script: String, 
+        /**
+         * Extra environment variables; keys must be unique.
+         */env: [EnvVar]
+    )
+    /**
+     * Download a file over https and run it.
+     */
+    case download(
+        /**
+         * https URL.
+         */url: String, 
+        /**
+         * Arguments passed to the downloaded file.
+         */args: [String], 
+        /**
+         * Extra environment variables; keys must be unique.
+         */env: [EnvVar]
+    )
+    /**
+     * Install the latest GitHub release asset for this Mac.
+     */
+    case githubRelease(
+        /**
+         * `owner/name`.
+         */repo: String, 
+        /**
+         * Optional asset glob.
+         */asset: String?, 
+        /**
+         * Optional binary name.
+         */bin: String?
+    )
+    /**
      * Nothing to install (config only).
      */
     case none
@@ -4370,7 +4621,16 @@ public struct FfiConverterTypeDraftInstall: FfiConverterRustBuffer {
         case 3: return .script(command: try FfiConverterString.read(from: &buf), env: try FfiConverterSequenceTypeEnvVar.read(from: &buf)
         )
         
-        case 4: return .none
+        case 4: return .multiStep(script: try FfiConverterString.read(from: &buf), env: try FfiConverterSequenceTypeEnvVar.read(from: &buf)
+        )
+        
+        case 5: return .download(url: try FfiConverterString.read(from: &buf), args: try FfiConverterSequenceString.read(from: &buf), env: try FfiConverterSequenceTypeEnvVar.read(from: &buf)
+        )
+        
+        case 6: return .githubRelease(repo: try FfiConverterString.read(from: &buf), asset: try FfiConverterOptionString.read(from: &buf), bin: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 7: return .none
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -4396,8 +4656,28 @@ public struct FfiConverterTypeDraftInstall: FfiConverterRustBuffer {
             FfiConverterSequenceTypeEnvVar.write(env, into: &buf)
             
         
-        case .none:
+        case let .multiStep(script,env):
             writeInt(&buf, Int32(4))
+            FfiConverterString.write(script, into: &buf)
+            FfiConverterSequenceTypeEnvVar.write(env, into: &buf)
+            
+        
+        case let .download(url,args,env):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(url, into: &buf)
+            FfiConverterSequenceString.write(args, into: &buf)
+            FfiConverterSequenceTypeEnvVar.write(env, into: &buf)
+            
+        
+        case let .githubRelease(repo,asset,bin):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(repo, into: &buf)
+            FfiConverterOptionString.write(asset, into: &buf)
+            FfiConverterOptionString.write(bin, into: &buf)
+            
+        
+        case .none:
+            writeInt(&buf, Int32(7))
         
         }
     }
@@ -5288,6 +5568,31 @@ fileprivate struct FfiConverterSequenceTypeToolInfo: FfiConverterRustBuffer {
     }
 }
 
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeUpdateInfo: FfiConverterRustBuffer {
+    typealias SwiftType = [UpdateInfo]
+
+    public static func write(_ value: [UpdateInfo], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeUpdateInfo.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [UpdateInfo] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [UpdateInfo]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeUpdateInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
 private enum InitializationResult {
     case ok
     case contractVersionMismatch
@@ -5303,13 +5608,16 @@ private let initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
-    if (uniffi_dotsync_core_checksum_method_dotsync_adopt() != 57351) {
+    if (uniffi_dotsync_core_checksum_method_dotsync_adopt() != 9187) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_dotsync_core_checksum_method_dotsync_approve_template() != 41800) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_dotsync_core_checksum_method_dotsync_brew_available() != 2468) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_dotsync_core_checksum_method_dotsync_check_updates() != 10738) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_dotsync_core_checksum_method_dotsync_conflict_versions() != 60391) {
@@ -5358,6 +5666,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_dotsync_core_checksum_method_dotsync_resume() != 39235) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_dotsync_core_checksum_method_dotsync_run_setup_script() != 48429) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_dotsync_core_checksum_method_dotsync_save_template() != 45933) {
@@ -5421,6 +5732,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_dotsync_core_checksum_method_dotsync_update_template() != 57816) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_dotsync_core_checksum_method_dotsync_update_tool() != 29612) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_dotsync_core_checksum_method_dotsync_upsert_folder_target() != 13101) {

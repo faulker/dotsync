@@ -6,7 +6,7 @@
 use crate::app::DotsyncError;
 use crate::install::{find_brew_real, CommandRunner, RealRunner};
 use crate::paths::{expand_tilde_with, Paths};
-use crate::template::{validate_tool, Check, ConfigEntry, InstallSpec, Kind, PostInstall, Strategy, Tool};
+use crate::template::{validate_tool, Check, ConfigEntry, InstallSpec, Kind, PostInstall, SetupSpec, Strategy, Tool};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -40,6 +40,31 @@ pub enum DraftInstall {
         command: String,
         /// Extra environment variables; keys must be unique.
         env: Vec<EnvVar>,
+    },
+    /// A multiline shell script run with `sh -e`.
+    MultiStep {
+        /// Script body.
+        script: String,
+        /// Extra environment variables; keys must be unique.
+        env: Vec<EnvVar>,
+    },
+    /// Download a file over https and run it.
+    Download {
+        /// https URL.
+        url: String,
+        /// Arguments passed to the downloaded file.
+        args: Vec<String>,
+        /// Extra environment variables; keys must be unique.
+        env: Vec<EnvVar>,
+    },
+    /// Install the latest GitHub release asset for this Mac.
+    GithubRelease {
+        /// `owner/name`.
+        repo: String,
+        /// Optional asset glob.
+        asset: Option<String>,
+        /// Optional binary name.
+        bin: Option<String>,
     },
     /// Nothing to install (config only).
     None,
@@ -101,11 +126,40 @@ pub struct ToolDraft {
     /// Commands run with `sh -c`, in order, after dotsync installs the tool.
     /// Blank lines are dropped.
     pub post_install: Vec<String>,
+    /// Script run once per Mac after the configs are first in place; `None`
+    /// or blank means no setup script.
+    pub setup_script: Option<String>,
+    /// Extra environment variables for the setup script.
+    pub setup_env: Vec<EnvVar>,
 }
 
 /// Builds a `DotsyncError` from a message.
 fn fail(message: impl Into<String>) -> DotsyncError {
     DotsyncError::Message { message: message.into() }
+}
+
+/// Builds an env map from draft rows; fails on blank or duplicate names.
+fn env_map(env: Vec<EnvVar>) -> Result<BTreeMap<String, String>, DotsyncError> {
+    let mut map = BTreeMap::new();
+    for EnvVar { key, value } in env {
+        if key.trim().is_empty() {
+            return Err(fail("environment variable names must not be empty"));
+        }
+        if map.insert(key.clone(), value).is_some() {
+            return Err(fail(format!("duplicate environment variable {key:?}")));
+        }
+    }
+    Ok(map)
+}
+
+/// Draft rows from an env map.
+fn env_rows(env: &BTreeMap<String, String>) -> Vec<EnvVar> {
+    env.iter().map(|(k, v)| EnvVar { key: k.clone(), value: v.clone() }).collect()
+}
+
+/// `None` for a blank optional string, else the trimmed value.
+fn non_blank(s: Option<String>) -> Option<String> {
+    s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
 impl TryFrom<ToolDraft> for Tool {
@@ -116,18 +170,18 @@ impl TryFrom<ToolDraft> for Tool {
         let install = match d.install {
             DraftInstall::BrewCask { name } => InstallSpec::BrewCask { name },
             DraftInstall::BrewFormula { name } => InstallSpec::BrewFormula { name },
-            DraftInstall::Script { command, env } => {
-                let mut map = BTreeMap::new();
-                for EnvVar { key, value } in env {
-                    if key.trim().is_empty() {
-                        return Err(fail("environment variable names must not be empty"));
-                    }
-                    if map.insert(key.clone(), value).is_some() {
-                        return Err(fail(format!("duplicate environment variable {key:?}")));
-                    }
-                }
-                InstallSpec::Script { command, env: map }
-            }
+            DraftInstall::Script { command, env } => InstallSpec::Script { command, env: env_map(env)? },
+            DraftInstall::MultiStep { script, env } => InstallSpec::MultiStep { script, env: env_map(env)? },
+            DraftInstall::Download { url, args, env } => InstallSpec::Download {
+                url: url.trim().to_string(),
+                args: args.into_iter().filter(|a| !a.is_empty()).collect(),
+                env: env_map(env)?,
+            },
+            DraftInstall::GithubRelease { repo, asset, bin } => InstallSpec::GithubRelease {
+                repo: repo.trim().to_string(),
+                asset: non_blank(asset),
+                bin: non_blank(bin),
+            },
             DraftInstall::None => InstallSpec::None,
         };
         let check = d.check.map(|c| match c {
@@ -149,7 +203,11 @@ impl TryFrom<ToolDraft> for Tool {
             .filter(|c| !c.is_empty())
             .map(|command| PostInstall { command })
             .collect();
-        Ok(Tool { name: d.name, description: d.description, category, store_folder, install, check, config, post_install })
+        let setup = match d.setup_script.filter(|s| !s.trim().is_empty()) {
+            Some(script) => Some(SetupSpec { script, env: env_map(d.setup_env)? }),
+            None => None,
+        };
+        Ok(Tool { name: d.name, description: d.description, category, store_folder, install, check, config, post_install, setup })
     }
 }
 
@@ -160,10 +218,14 @@ impl From<&Tool> for ToolDraft {
         let install = match &t.install {
             InstallSpec::BrewCask { name } => DraftInstall::BrewCask { name: name.clone() },
             InstallSpec::BrewFormula { name } => DraftInstall::BrewFormula { name: name.clone() },
-            InstallSpec::Script { command, env } => DraftInstall::Script {
-                command: command.clone(),
-                env: env.iter().map(|(k, v)| EnvVar { key: k.clone(), value: v.clone() }).collect(),
-            },
+            InstallSpec::Script { command, env } => DraftInstall::Script { command: command.clone(), env: env_rows(env) },
+            InstallSpec::MultiStep { script, env } => DraftInstall::MultiStep { script: script.clone(), env: env_rows(env) },
+            InstallSpec::Download { url, args, env } => {
+                DraftInstall::Download { url: url.clone(), args: args.clone(), env: env_rows(env) }
+            }
+            InstallSpec::GithubRelease { repo, asset, bin } => {
+                DraftInstall::GithubRelease { repo: repo.clone(), asset: asset.clone(), bin: bin.clone() }
+            }
             InstallSpec::None => DraftInstall::None,
         };
         let check = t.check.as_ref().map(|c| match c {
@@ -185,6 +247,8 @@ impl From<&Tool> for ToolDraft {
             check,
             entries,
             post_install: t.post_install.iter().map(|p| p.command.clone()).collect(),
+            setup_script: t.setup.as_ref().map(|s| s.script.clone()),
+            setup_env: t.setup.as_ref().map(|s| env_rows(&s.env)).unwrap_or_default(),
         }
     }
 }
@@ -498,6 +562,8 @@ mod tests {
             check,
             entries: vec![DraftEntry { live: format!("~/.{name}rc"), store: format!("{name}rc"), strategy: Strategy::Link, kind: None }],
             post_install: vec![],
+            setup_script: None,
+            setup_env: vec![],
         }
     }
 
@@ -546,6 +612,26 @@ mod tests {
         let env = vec![EnvVar { key: "RUNZSH".into(), value: "no".into() }, EnvVar { key: "A".into(), value: "1 2".into() }];
         assert_round_trip(draft("d", DraftInstall::Script { command: "sh -c 'echo \"hi\"'".into(), env }, None));
         assert_round_trip(draft("e", DraftInstall::Script { command: "true".into(), env: vec![] }, None));
+        let env = vec![EnvVar { key: "K".into(), value: "v".into() }];
+        assert_round_trip(draft("f", DraftInstall::MultiStep { script: "echo 1\necho \"$CONFIG_PATH\"\n".into(), env }, None));
+        let dl = DraftInstall::Download { url: "https://x.dev/i.sh".into(), args: vec!["-y".into()], env: vec![] };
+        assert_round_trip(draft("g", dl, None));
+        let gh = DraftInstall::GithubRelease { repo: "o/r".into(), asset: Some("*.zip".into()), bin: None };
+        assert_round_trip(draft("h", gh, None));
+        let mut with_setup = draft("i", DraftInstall::None, None);
+        with_setup.setup_script = Some("ln -s \"$CONFIG_PATH_1\" ~/x\n".into());
+        with_setup.setup_env = vec![EnvVar { key: "A".into(), value: "1".into() }];
+        assert_round_trip(with_setup);
+    }
+
+    /// Blank setup scripts and blank GitHub asset/bin fields are dropped.
+    #[test]
+    fn blank_optional_fields_dropped() {
+        let mut d = draft("a", DraftInstall::GithubRelease { repo: " o/r ".into(), asset: Some(" ".into()), bin: Some("".into()) }, None);
+        d.setup_script = Some("  ".into());
+        let t = Tool::try_from(d).unwrap();
+        assert_eq!(t.install, InstallSpec::GithubRelease { repo: "o/r".into(), asset: None, bin: None });
+        assert!(t.setup.is_none());
     }
 
     #[test]

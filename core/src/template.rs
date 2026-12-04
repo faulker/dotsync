@@ -35,6 +35,9 @@ pub struct Tool {
     /// (`[[post_install]]` tables). Skipped when it was already installed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub post_install: Vec<PostInstall>,
+    /// Script run once per Mac after the configs are first put in place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<SetupSpec>,
 }
 
 /// One command run after a successful install.
@@ -43,6 +46,18 @@ pub struct Tool {
 pub struct PostInstall {
     /// Command run with `sh -c`.
     pub command: String,
+}
+
+/// `[setup]` table: a shell script run with `sh -e` after setup or adopt.
+/// It sees `CONFIG_PATH`, `CONFIG_PATH_<n>`, `TOOL_NAME` and `HOME`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupSpec {
+    /// Script body (may span many lines).
+    pub script: String,
+    /// Extra environment variables.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
 }
 
 /// Install method, tagged by `method` in TOML.
@@ -66,6 +81,37 @@ pub enum InstallSpec {
         /// Extra environment variables.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         env: BTreeMap<String, String>,
+    },
+    /// A multiline shell script run with `sh -e` (stops at the first failing line).
+    MultiStep {
+        /// Script body.
+        script: String,
+        /// Extra environment variables.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
+    },
+    /// Download a file over https and run it (.pkg opens Installer, .sh runs
+    /// with sh, anything else is made executable and run).
+    Download {
+        /// https URL of the file.
+        url: String,
+        /// Arguments passed to the downloaded file (not used for .pkg).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+        /// Extra environment variables.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
+    },
+    /// Install the latest GitHub release asset for this Mac.
+    GithubRelease {
+        /// `owner/name`.
+        repo: String,
+        /// Optional glob (`*`, `?`) choosing the asset; picked automatically when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asset: Option<String>,
+        /// Optional binary name when the release holds several executables.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bin: Option<String>,
     },
     /// Nothing to install (config only).
     None,
@@ -154,6 +200,13 @@ fn valid_folder_name(n: &str) -> bool {
     !(n.is_empty() || n.contains('/') || n.starts_with('_') || n.starts_with('.'))
 }
 
+/// True for `owner/name` with two non-empty parts and no whitespace.
+fn valid_repo(repo: &str) -> bool {
+    let mut parts = repo.split('/');
+    let ok = |p: Option<&str>| p.is_some_and(|p| !p.is_empty() && !p.chars().any(char::is_whitespace));
+    ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
+}
+
 /// Builds a template error naming the offending file.
 fn bad(path: &Path, message: impl Into<String>) -> Error {
     Error::TemplateInvalid { path: path.to_path_buf(), message: message.into() }
@@ -172,6 +225,21 @@ pub(crate) fn validate_tool(tool: &Tool, path: &Path) -> Result<()> {
     }
     if tool.post_install.iter().any(|p| p.command.trim().is_empty()) {
         return Err(bad(path, "post_install entry has an empty `command`"));
+    }
+    match &tool.install {
+        InstallSpec::Download { url, .. } if !url.starts_with("https://") => {
+            return Err(bad(path, format!("download url {url:?} must start with https://")));
+        }
+        InstallSpec::MultiStep { script, .. } if script.trim().is_empty() => {
+            return Err(bad(path, "multi_step install has an empty `script`"));
+        }
+        InstallSpec::GithubRelease { repo, .. } if !valid_repo(repo) => {
+            return Err(bad(path, format!("github repo {repo:?} must look like owner/name")));
+        }
+        _ => {}
+    }
+    if tool.setup.as_ref().is_some_and(|s| s.script.trim().is_empty()) {
+        return Err(bad(path, "[setup] has an empty `script`"));
     }
     let mut stores = BTreeSet::new();
     for e in &tool.config {
@@ -344,6 +412,33 @@ mod tests {
         assert!(err_of(&[("a.toml", &two)]).contains("duplicate store"));
         assert!(err_of(&[("a.toml", &tpl("_a", "~/a", "a"))]).contains("invalid tool name"));
         assert!(err_of(&[("a.toml", &tpl("a/b", "~/a", "a"))]).contains("invalid tool name"));
+    }
+
+    /// The download, multi-step and GitHub methods and `[setup]` parse.
+    #[test]
+    fn new_methods_and_setup_parse() {
+        let dl = "name = \"d\"\n[install]\nmethod = \"download\"\nurl = \"https://x.dev/i.sh\"\nargs = [\"-y\"]\n";
+        let ms = "name = \"m\"\n[install]\nmethod = \"multi_step\"\nscript = \"\"\"\necho 1\necho 2\n\"\"\"\n[setup]\nscript = \"echo $CONFIG_PATH\"\n";
+        let gh = "name = \"g\"\n[install]\nmethod = \"github_release\"\nrepo = \"BurntSushi/ripgrep\"\nbin = \"rg\"\n";
+        let d = dir_with(&[("d.toml", dl), ("g.toml", gh), ("m.toml", ms)]);
+        let t = load_templates(d.path()).unwrap();
+        assert!(matches!(&t[0].install, InstallSpec::Download { url, args, .. } if url == "https://x.dev/i.sh" && args == &["-y"]));
+        assert!(matches!(&t[1].install, InstallSpec::GithubRelease { repo, asset: None, bin: Some(b) } if repo == "BurntSushi/ripgrep" && b == "rg"));
+        assert!(matches!(&t[2].install, InstallSpec::MultiStep { script, .. } if script.contains("echo 2")));
+        assert_eq!(t[2].setup.as_ref().unwrap().script, "echo $CONFIG_PATH");
+    }
+
+    /// http URLs, bad repos and empty scripts are rejected.
+    #[test]
+    fn new_methods_validated() {
+        let http = "name = \"d\"\n[install]\nmethod = \"download\"\nurl = \"http://x.dev/i.sh\"\n";
+        assert!(err_of(&[("a.toml", http)]).contains("https://"));
+        let repo = "name = \"g\"\n[install]\nmethod = \"github_release\"\nrepo = \"nope\"\n";
+        assert!(err_of(&[("a.toml", repo)]).contains("owner/name"));
+        let ms = "name = \"m\"\n[install]\nmethod = \"multi_step\"\nscript = \" \"\n";
+        assert!(err_of(&[("a.toml", ms)]).contains("empty `script`"));
+        let setup = "name = \"s\"\n[install]\nmethod = \"none\"\n[setup]\nscript = \"\"\n";
+        assert!(err_of(&[("a.toml", setup)]).contains("[setup]"));
     }
 
     #[test]

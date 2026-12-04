@@ -570,6 +570,12 @@ private struct ToolsSection: View {
                     Button("Review...") { openReview(tool.name) }
                         .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
                 }
+                if tool.enabled, tool.approved, tool.hasSetup {
+                    Button("Run setup") { Task { await model.runSetupScript(tool.name) } }
+                        .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
+                        .disabled(model.busyTool != nil)
+                        .help("Run this tool's setup script again on this Mac")
+                }
                 Button("Edit") {
                     wizard = TemplateWizardModel(client: model.client, editing: tool.name,
                                                  knownCategories: knownCategories,
@@ -608,6 +614,9 @@ private struct ToolsSection: View {
                         .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
                     Button("Import from old backup...") { importBackup() }
                         .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
+                    Button("Check for tool updates") { Task { await model.checkForUpdates(force: true) } }
+                        .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
+                        .help("Look for newer GitHub releases of tools installed from one")
                 }
                 Text("Each tool is a TOML template. Drop a new file in the templates folder to add one. Import copies configs out of an existing backup folder once, matched by each template's import_from name.")
                     .font(.system(size: 11))

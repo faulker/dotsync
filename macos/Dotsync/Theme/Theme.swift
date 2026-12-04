@@ -256,6 +256,47 @@ struct ShadcnField: View {
     }
 }
 
+/// Bordered multiline monospaced editor for scripts, styled like `ShadcnField`.
+struct ShadcnTextArea: View {
+    /// Label above the editor. Empty hides it.
+    var label: String
+    /// The edited text.
+    @Binding var text: String
+    /// Colors for the current appearance.
+    var theme: Theme
+    /// Muted explanation under the editor. Empty hides it.
+    var help: String = ""
+    /// Editor height.
+    var height: CGFloat = 110
+
+    /// Label, editor and help text.
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if !label.isEmpty {
+                Text(label)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(theme.foreground)
+            }
+            TextEditor(text: $text)
+                .font(.system(size: 12, design: .monospaced))
+                .scrollContentBackground(.hidden)
+                .padding(6)
+                .frame(height: height)
+                .background(theme.background)
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.radiusMd)
+                        .stroke(theme.input, lineWidth: 1)
+                )
+            if !help.isEmpty {
+                Text(help)
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.mutedForeground)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
 /// Formats a Unix timestamp for muted secondary lines. `0` is "Never".
 func formatUnix(_ unix: Int64) -> String {
     guard unix > 0 else { return "Never" }

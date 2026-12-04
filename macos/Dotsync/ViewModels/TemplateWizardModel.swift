@@ -2,7 +2,7 @@ import Foundation
 
 /// Install method choices the wizard's picker offers.
 enum WizardInstallMethod: String, CaseIterable, Identifiable {
-    case brewCask, brewFormula, script, none
+    case brewCask, brewFormula, script, multiStep, download, githubRelease, none
     var id: String { rawValue }
 }
 
@@ -63,6 +63,17 @@ final class TemplateWizardModel: ObservableObject {
     @Published var packageName = "" { didSet { draftChanged() } }
     @Published var scriptCommand = "" { didSet { draftChanged() } }
     @Published var envRows: [WizardEnvRow] = [] { didSet { draftChanged() } }
+    @Published var multiStepScript = "" { didSet { draftChanged() } }
+    @Published var downloadURL = "" { didSet { draftChanged() } }
+    /// Arguments for the downloaded file, separated by spaces.
+    @Published var downloadArgs = "" { didSet { draftChanged() } }
+    @Published var githubRepo = "" { didSet { draftChanged() } }
+    @Published var githubAsset = "" { didSet { draftChanged() } }
+    @Published var githubBin = "" { didSet { draftChanged() } }
+    /// Script run once per Mac after the configs are in place; blank means none.
+    @Published var setupScript = "" { didSet { draftChanged() } }
+    /// Setup env from the template, kept as is (not edited in the wizard).
+    private var setupEnv: [EnvVar] = []
     @Published var checkKind: WizardCheckKind = .none { didSet { draftChanged() } }
     @Published var checkValue = "" { didSet { draftChanged() } }
     @Published var postInstallRows: [WizardCommandRow] = [] { didSet { draftChanged() } }
@@ -166,6 +177,8 @@ final class TemplateWizardModel: ObservableObject {
             apply(install: existing.install)
             apply(check: existing.check)
             entries = existing.entries
+            setupScript = existing.setupScript ?? ""
+            setupEnv = existing.setupEnv
             return existing
         } catch {
             loadError = AppModel.describe(error)
@@ -340,7 +353,9 @@ final class TemplateWizardModel: ObservableObject {
             entries: entries,
             postInstall: postInstallRows
                 .map { $0.command.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty })
+                .filter { !$0.isEmpty },
+            setupScript: setupScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : setupScript,
+            setupEnv: setupEnv)
     }
 
     /// The install enum for the current method and fields.
@@ -348,11 +363,21 @@ final class TemplateWizardModel: ObservableObject {
         switch installMethod {
         case .brewCask: return .brewCask(name: packageName)
         case .brewFormula: return .brewFormula(name: packageName)
-        case .script:
-            let env = envRows.filter { !$0.key.isEmpty }.map { EnvVar(key: $0.key, value: $0.value) }
-            return .script(command: scriptCommand, env: env)
+        case .script: return .script(command: scriptCommand, env: draftEnv)
+        case .multiStep: return .multiStep(script: multiStepScript, env: draftEnv)
+        case .download:
+            let args = downloadArgs.split(separator: " ").map(String.init)
+            return .download(url: downloadURL, args: args, env: draftEnv)
+        case .githubRelease:
+            return .githubRelease(repo: githubRepo, asset: githubAsset.isEmpty ? nil : githubAsset,
+                                  bin: githubBin.isEmpty ? nil : githubBin)
         case .none: return .none
         }
+    }
+
+    /// Env rows with a name, as core env vars.
+    private var draftEnv: [EnvVar] {
+        envRows.filter { !$0.key.isEmpty }.map { EnvVar(key: $0.key, value: $0.value) }
     }
 
     /// The check enum for the current kind and value, or nil for no check.
@@ -370,6 +395,12 @@ final class TemplateWizardModel: ObservableObject {
         packageName = ""
         scriptCommand = ""
         envRows = []
+        multiStepScript = ""
+        downloadURL = ""
+        downloadArgs = ""
+        githubRepo = ""
+        githubAsset = ""
+        githubBin = ""
         switch install {
         case .brewCask(let name): installMethod = .brewCask; packageName = name
         case .brewFormula(let name): installMethod = .brewFormula; packageName = name
@@ -377,6 +408,20 @@ final class TemplateWizardModel: ObservableObject {
             installMethod = .script
             scriptCommand = command
             envRows = env.map { WizardEnvRow(key: $0.key, value: $0.value) }
+        case .multiStep(let script, let env):
+            installMethod = .multiStep
+            multiStepScript = script
+            envRows = env.map { WizardEnvRow(key: $0.key, value: $0.value) }
+        case .download(let url, let args, let env):
+            installMethod = .download
+            downloadURL = url
+            downloadArgs = args.joined(separator: " ")
+            envRows = env.map { WizardEnvRow(key: $0.key, value: $0.value) }
+        case .githubRelease(let repo, let asset, let bin):
+            installMethod = .githubRelease
+            githubRepo = repo
+            githubAsset = asset ?? ""
+            githubBin = bin ?? ""
         case .none: installMethod = .none
         }
     }

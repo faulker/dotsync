@@ -4,7 +4,7 @@
 
 use crate::approval::{self, Approvals};
 use crate::config::TargetConfig;
-use crate::install::{find_brew_real, install_all, install_homebrew_command, is_installed, InstallOutcome, RealRunner};
+use crate::install::{find_brew_real, install_all, install_homebrew_command, is_installed, run_setup, InstallOutcome, RealRunner};
 use crate::keychain::Keychain;
 use crate::link::{self, EntryStatus, ImportAction, LinkAction};
 use crate::log::{LogEvent, LogLevel};
@@ -74,10 +74,26 @@ pub struct ToolInfo {
     pub enabled: bool,
     /// Whether the tool is installed (false when the check fails).
     pub installed: bool,
-    /// brew_cask, brew_formula, script or none.
+    /// brew_cask, brew_formula, script, multi_step, download, github_release or none.
     pub install_method: String,
     /// Managed paths.
     pub entries: Vec<EntryInfo>,
+    /// Whether the template has a `[setup]` script.
+    pub has_setup: bool,
+}
+
+/// A newer GitHub release than the one installed by dotsync.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct UpdateInfo {
+    /// Tool name.
+    pub tool: String,
+    /// Installed tag.
+    pub installed: String,
+    /// Latest tag (empty when the check failed).
+    pub latest: String,
+    /// Why the check failed; empty on success.
+    pub error: String,
 }
 
 /// What setting up a tool on this Mac would need decided first.
@@ -254,7 +270,62 @@ fn method_name(tool: &Tool) -> &'static str {
         InstallSpec::BrewCask { .. } => "brew_cask",
         InstallSpec::BrewFormula { .. } => "brew_formula",
         InstallSpec::Script { .. } => "script",
+        InstallSpec::MultiStep { .. } => "multi_step",
+        InstallSpec::Download { .. } => "download",
+        InstallSpec::GithubRelease { .. } => "github_release",
         InstallSpec::None => "none",
+    }
+}
+
+/// Tools whose setup script already ran on this Mac (`setup-done.json`).
+fn load_setup_done(paths: &Paths) -> crate::Result<std::collections::BTreeSet<String>> {
+    let file = &paths.setup_done;
+    match std::fs::read_to_string(file) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| crate::Error::Install(format!("{}: {e}", file.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(source) => Err(crate::Error::Io { path: file.clone(), source }),
+    }
+}
+
+/// Records that `tool`'s setup script ran on this Mac.
+fn mark_setup_done(paths: &Paths, tool: &str) -> crate::Result<()> {
+    let mut done = load_setup_done(paths)?;
+    done.insert(tool.to_string());
+    let file = &paths.setup_done;
+    let io = |source| crate::Error::Io { path: file.clone(), source };
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(io)?;
+    }
+    let text = serde_json::to_string_pretty(&done).map_err(|e| crate::Error::Serialize(e.to_string()))?;
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, text).map_err(io)?;
+    std::fs::rename(&tmp, file).map_err(io)
+}
+
+/// Runs `tool`'s setup script and records it as done. The report's action
+/// is `setup_script` (detail: script output) or `error`.
+fn setup_script_report(paths: &Paths, tool: &Tool) -> LinkReport {
+    let result = run_setup(tool, &RealRunner, &paths.home).and_then(|out| {
+        mark_setup_done(paths, &tool.name)?;
+        Ok(out.stdout.trim().to_string())
+    });
+    match result {
+        Ok(detail) => LinkReport { tool: tool.name.clone(), live: String::new(), action: "setup_script".into(), detail },
+        Err(e) => error_report(tool, "", &e),
+    }
+}
+
+/// After configs were put in place: runs the setup script once per Mac,
+/// when the tool has one, nothing failed and it has not run here yet.
+fn setup_once(paths: &Paths, tool: &Tool, reports: &[LinkReport]) -> Option<LinkReport> {
+    tool.setup.as_ref()?;
+    if reports.iter().any(|r| r.action == "error") {
+        return None;
+    }
+    match load_setup_done(paths) {
+        Ok(done) if done.contains(&tool.name) => None,
+        Ok(_) => Some(setup_script_report(paths, tool)),
+        Err(e) => Some(error_report(tool, "", &e)),
     }
 }
 
@@ -500,7 +571,7 @@ impl Dotsync {
                 enabled: on.contains(&t.name.as_str()),
                 // A command check runs a shell command, so only for approved templates.
                 installed: (inner.approvals.is_approved(t) || !matches!(t.check, Some(Check::Command { .. })))
-                    && is_installed(t, &RealRunner, brew.as_deref(), &self.paths.home).unwrap_or(false),
+                    && is_installed(t, &RealRunner, brew.as_deref(), &self.paths).unwrap_or(false),
                 install_method: method_name(t).into(),
                 entries: t
                     .config
@@ -516,6 +587,7 @@ impl Dotsync {
                         EntryInfo { live, store, strategy: strategy.into(), status }
                     })
                     .collect(),
+                has_setup: t.setup.is_some(),
             })
             .collect())
     }
@@ -535,7 +607,7 @@ impl Dotsync {
         let inner = lock(&self.inner)?;
         let selected = self.select(&inner, tool.as_deref())?;
         let brew = find_brew_real();
-        let results = install_all(&selected, &RealRunner, brew.as_deref(), &self.paths.home, dry_run);
+        let results = install_all(&selected, &RealRunner, brew.as_deref(), &self.paths, dry_run);
         Ok(results
             .into_iter()
             .map(|r| {
@@ -556,9 +628,65 @@ impl Dotsync {
         self.each_entry(tool, |p, t, e| link::link(p, t, e, dry_run))
     }
 
-    /// Moves existing live files of `tool` into the store and links them back.
+    /// Moves existing live files of `tool` into the store and links them
+    /// back, then runs its setup script if it has not run on this Mac yet.
     pub fn adopt(&self, tool: String, force: bool, dry_run: bool) -> Result<Vec<LinkReport>, DotsyncError> {
-        self.each_entry(Some(tool), |p, t, e| link::adopt(p, t, e, force, dry_run))
+        let mut out = self.each_entry(Some(tool.clone()), |p, t, e| link::adopt(p, t, e, force, dry_run))?;
+        if !dry_run {
+            let t = self.approved_tool(&tool)?;
+            out.extend(setup_once(&self.paths, &t, &out));
+        }
+        Ok(out)
+    }
+
+    /// Runs `name`'s setup script now (again, if it ran before) and records
+    /// it as done. Fails when the tool has no setup script or it fails.
+    pub fn run_setup_script(&self, name: String) -> Result<LinkReport, DotsyncError> {
+        let tool = self.approved_tool(&name)?;
+        let report = setup_script_report(&self.paths, &tool);
+        if report.action == "error" {
+            return Err(fail(report.detail));
+        }
+        Ok(report)
+    }
+
+    /// Looks for newer GitHub releases of the enabled, approved tools that
+    /// dotsync installed from a release. Hits the network.
+    pub fn check_updates(&self) -> Result<Vec<UpdateInfo>, DotsyncError> {
+        let tools: Vec<Tool> = {
+            let inner = lock(&self.inner)?;
+            active(&inner)
+                .into_iter()
+                .filter(|t| matches!(t.install, crate::template::InstallSpec::GithubRelease { .. }))
+                .cloned()
+                .collect()
+        };
+        let mut out = Vec::new();
+        for t in &tools {
+            match crate::github::check_update(t, &RealRunner, &self.paths) {
+                Ok(Some((installed, latest))) => {
+                    out.push(UpdateInfo { tool: t.name.clone(), installed, latest, error: String::new() })
+                }
+                Ok(None) => {}
+                Err(e) => out.push(UpdateInfo {
+                    tool: t.name.clone(),
+                    installed: String::new(),
+                    latest: String::new(),
+                    error: e.to_string(),
+                }),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Installs the latest GitHub release of `name` even though an older one
+    /// is installed. The report's detail is the new tag or the error.
+    pub fn update_tool(&self, name: String) -> Result<InstallReport, DotsyncError> {
+        let tool = self.approved_tool(&name)?;
+        Ok(match crate::github::install(&tool, &RealRunner, &self.paths) {
+            Ok(rec) => InstallReport { tool: name, outcome: "installed".into(), detail: rec.tag },
+            Err(e) => InstallReport { tool: name, outcome: "failed".into(), detail: e.to_string() },
+        })
     }
 
     /// Replaces links with real copies for all enabled tools (or one).
@@ -612,7 +740,7 @@ impl Dotsync {
     /// installed tool can have one; a fresh install's defaults never win.
     pub fn setup_plan(&self, name: String) -> Result<SetupPlan, DotsyncError> {
         let tool = self.approved_tool(&name)?;
-        let installed = is_installed(&tool, &RealRunner, find_brew_real().as_deref(), &self.paths.home).unwrap_or(false);
+        let installed = is_installed(&tool, &RealRunner, find_brew_real().as_deref(), &self.paths).unwrap_or(false);
         let mut choices = Vec::new();
         if installed {
             for e in &tool.config {
@@ -641,7 +769,7 @@ impl Dotsync {
     /// always wins.
     pub fn setup_tool(&self, name: String, keep_local: bool) -> Result<Vec<LinkReport>, DotsyncError> {
         let tool = self.approved_tool(&name)?;
-        let was_installed = is_installed(&tool, &RealRunner, find_brew_real().as_deref(), &self.paths.home).unwrap_or(false);
+        let was_installed = is_installed(&tool, &RealRunner, find_brew_real().as_deref(), &self.paths).unwrap_or(false);
         self.set_tool_enabled(name.clone(), true)?;
         if !was_installed {
             for r in self.install(Some(name.clone()), false)? {
@@ -665,6 +793,7 @@ impl Dotsync {
                 Err(err) => out.push(error_report(&tool, &e.live, &err)),
             }
         }
+        out.extend(setup_once(&self.paths, &tool, &out));
         Ok(out)
     }
 
@@ -1366,6 +1495,58 @@ mod tests {
         let saved = Config::load(&paths.config_file).unwrap();
         assert_eq!(saved.version, CONFIG_VERSION);
         assert_eq!(saved.enabled_tools, ["demo"]);
+    }
+
+    /// `TPL` plus a setup script that appends `$CONFIG_PATH_1` to `~/ran.log`.
+    fn tpl_with_setup() -> String {
+        format!("{TPL}[setup]\nscript = \"echo \\\"$CONFIG_PATH_1\\\" >> \\\"$HOME/ran.log\\\"\"\n")
+    }
+
+    /// Setup runs the setup script once, with the live path, and records it.
+    #[test]
+    fn setup_runs_setup_script_once() {
+        let (root, ds) = second_mac("setup-script");
+        std::fs::write(Path::new(&ds.templates_dir()).join("demo.toml"), tpl_with_setup()).unwrap();
+        ds.reload_templates().unwrap();
+        approve_only(&ds);
+        assert!(ds.tools().unwrap()[0].has_setup);
+        std::fs::create_dir_all(demo_store(root.path()).parent().unwrap()).unwrap();
+        std::fs::write(demo_store(root.path()), "synced").unwrap();
+
+        let rep = ds.setup_tool("demo".into(), false).unwrap();
+        assert_eq!(rep.iter().map(|r| r.action.as_str()).collect::<Vec<_>>(), ["linked", "setup_script"]);
+        let log = root.path().join("ran.log");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("{}\n", root.path().join("demo.conf").display()));
+        assert!(Paths::with_root(root.path()).setup_done.exists());
+
+        let rep = ds.setup_tool("demo".into(), false).unwrap();
+        assert!(rep.iter().all(|r| r.action != "setup_script"), "{rep:?}");
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+
+        ds.run_setup_script("demo".into()).unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
+    }
+
+    /// Adopt runs the setup script once; a failing script is an error report.
+    #[test]
+    fn adopt_runs_setup_script_and_reports_failure() {
+        let (root, ds) = second_mac("adopt-script");
+        std::fs::write(Path::new(&ds.templates_dir()).join("demo.toml"), tpl_with_setup()).unwrap();
+        ds.reload_templates().unwrap();
+        approve(&ds, "demo");
+        std::fs::write(root.path().join("demo.conf"), "local").unwrap();
+        assert!(ds.adopt("demo".into(), false, true).unwrap().iter().all(|r| r.action != "setup_script"));
+        let rep = ds.adopt("demo".into(), false, false).unwrap();
+        assert_eq!(rep.last().unwrap().action, "setup_script");
+        assert!(root.path().join("ran.log").exists());
+
+        let (_root, ds) = second_mac("fail-script");
+        let failing = format!("{TPL}[setup]\nscript = \"exit 3\"\n");
+        std::fs::write(Path::new(&ds.templates_dir()).join("demo.toml"), failing).unwrap();
+        ds.reload_templates().unwrap();
+        approve_only(&ds);
+        let e = ds.run_setup_script("demo".into()).unwrap_err().to_string();
+        assert!(e.contains("exit code 3"), "{e}");
     }
 
     /// Setup needs approval, then links a synced config and enables the tool.
