@@ -540,4 +540,83 @@ final class HelperTests: XCTestCase {
         XCTAssertEqual(LineDiff.lines(old: "", new: "x"), [LineDiff.Row(kind: .added, text: "x")])
         XCTAssertTrue(LineDiff.lines(old: "", new: "").isEmpty)
     }
+
+    /// Setting up a tool with several profiles asks which one first; the pick
+    /// is switched to (as synced) and setup continues. Cancel does nothing.
+    func testSetupAsksForProfile() async {
+        let mock = MockCoreClient()
+        var t = tool(["missing_live"], enabled: false)
+        t.profile = "default"
+        t.profiles = ["default", "work"]
+        mock.toolsResult = [t]
+        let model = AppModel(client: mock, login: MockLoginItem(isEnabled: false))
+        await model.refresh()
+
+        await model.setupTool("t")
+        XCTAssertEqual(model.profileChoice?.name, "t")
+        await model.resolveProfileChoice(nil)
+        XCTAssertNil(model.profileChoice)
+        XCTAssertTrue(mock.setupCalls.isEmpty)
+
+        await model.setupTool("t")
+        await model.resolveProfileChoice("work")
+        XCTAssertEqual(mock.profileCalls.map(\.profile), ["work"])
+        XCTAssertEqual(mock.profileCalls.first?.source, .synced)
+        XCTAssertEqual(mock.setupCalls.map(\.name), ["t"])
+        XCTAssertNil(model.profileChoice)
+    }
+
+    /// A tool with one profile sets up without asking.
+    func testSetupWithOneProfileDoesNotAsk() async {
+        let mock = MockCoreClient()
+        mock.toolsResult = [tool(["missing_live"], enabled: false)]
+        let model = AppModel(client: mock, login: MockLoginItem(isEnabled: false))
+        await model.refresh()
+        await model.setupTool("t")
+        XCTAssertNil(model.profileChoice)
+        XCTAssertEqual(mock.setupCalls.map(\.name), ["t"])
+    }
+
+    /// Creating a profile passes the name and source to the core.
+    func testSetToolProfile() async {
+        let mock = MockCoreClient()
+        mock.toolsResult = [tool(["linked"])]
+        let model = AppModel(client: mock, login: MockLoginItem(isEnabled: false))
+        await model.refresh()
+        await model.setToolProfile("t", profile: "work", source: .clone(from: "default"))
+        XCTAssertEqual(mock.profileCalls.first?.source, .clone(from: "default"))
+        XCTAssertEqual(model.tools[0].profile, "work")
+    }
+
+    /// The activity line: who changed the files, whether they synced, and the profile when there are several.
+    func testActivityText() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        var t = tool(["linked"])
+        XCTAssertNil(AppModel.activityText(t, now: now))
+
+        t.lastChangedUnix = 1_000_000 - 7200
+        t.lastChangedBy = "studio"
+        t.lastSyncedUnix = 1_000_000 - 3600
+        let remote = AppModel.activityText(t, now: now)!
+        XCTAssertTrue(remote.hasPrefix("Changed "), remote)
+        XCTAssertTrue(remote.contains(" on studio · synced "), remote)
+
+        t.lastChangedHere = true
+        t.lastChangedUnix = 1_000_000 - 30
+        XCTAssertEqual(AppModel.activityText(t, now: now), "Changed just now on this Mac · not synced yet")
+
+        t.profile = "work"
+        t.profiles = ["default", "work"]
+        XCTAssertTrue(AppModel.activityText(t, now: now)!.hasPrefix("Profile: work · Changed just now"))
+    }
+
+    /// Conflicts in a profile's folder are grouped under the tool and profile.
+    func testConflictGroupsNameProfileFolders() async {
+        let mock = MockCoreClient()
+        mock.toolsResult = [tool(["linked"])]
+        mock.conflictsResult = [conflict(path: "t@work/a.json")]
+        let model = AppModel(client: mock, login: MockLoginItem(isEnabled: false))
+        await model.refresh()
+        XCTAssertEqual(model.conflictGroups.map(\.title), ["t (work)"])
+    }
 }

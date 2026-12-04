@@ -75,6 +75,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var reviewRequest: String?
     /// A setup waiting on the user: this Mac's config differs from the synced one.
     @Published private(set) var setupChoice: SetupPlan?
+    /// Tool whose setup waits for the user to pick one of its config profiles.
+    @Published private(set) var profileChoice: ToolInfo?
+    /// Tools whose profile was picked for the setup in progress.
+    private var profilePicked: Set<String> = []
     /// Tool whose setup continues once its review is approved.
     private(set) var pendingSetup: String?
     /// Newer GitHub releases by tool name, from the last update check.
@@ -240,6 +244,12 @@ final class AppModel: ObservableObject {
             requestReview(name)
             return
         }
+        // A tool with several config profiles asks which one this Mac uses first.
+        if tool.profiles.count > 1, !profilePicked.contains(name) {
+            profileChoice = tool
+            return
+        }
+        profilePicked.remove(name)
         let client = self.client
         let result = await Task.detached { Result { try client.setupPlan(name: name) } }.value
         switch result {
@@ -250,6 +260,61 @@ final class AppModel: ObservableObject {
         case .failure(let error):
             lastError = Self.describe(error)
         }
+    }
+
+    /// Answers the setup profile question (nil cancels the setup), then continues the setup.
+    func resolveProfileChoice(_ profile: String?) async {
+        guard let tool = profileChoice else { return }
+        profileChoice = nil
+        guard let profile else { return }
+        if profile != tool.profile {
+            await setToolProfile(tool.name, profile: profile, source: .synced)
+            guard lastError == nil else { return }
+        }
+        profilePicked.insert(tool.name)
+        await setupTool(tool.name)
+    }
+
+    /// Switches a tool on this Mac to a config profile (creating it from
+    /// `source` when it is new), then refreshes.
+    func setToolProfile(_ name: String, profile: String, source: ProfileSource) async {
+        lastError = nil
+        await runTool(name, action: "Switching profile") { client in
+            try Self.throwOnFailedRows(client.setToolProfile(name: name, profile: profile, source: source))
+        }
+    }
+
+    /// One muted line about a tool's config files: its profile (when it has
+    /// several), when they last changed and where, and when they last synced.
+    /// Nil when there is nothing to say yet.
+    nonisolated static func activityText(_ tool: ToolInfo, now: Date = Date()) -> String? {
+        var parts: [String] = []
+        if tool.profiles.count > 1 { parts.append("Profile: \(tool.profile)") }
+        if tool.lastChangedUnix > 0 {
+            let when = relative(tool.lastChangedUnix, now: now)
+            if tool.lastChangedHere {
+                parts.append("Changed \(when) on this Mac")
+            } else if !tool.lastChangedBy.isEmpty {
+                parts.append("Changed \(when) on \(tool.lastChangedBy)")
+            } else {
+                parts.append("Changed \(when)")
+            }
+            if tool.lastSyncedUnix == 0 || (tool.lastChangedHere && tool.lastChangedUnix > tool.lastSyncedUnix) {
+                parts.append("not synced yet")
+            } else {
+                parts.append("synced \(relative(tool.lastSyncedUnix, now: now))")
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// "just now", "5 min. ago", "2 hr. ago" and so on.
+    nonisolated static func relative(_ unix: Int64, now: Date) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(unix))
+        if abs(now.timeIntervalSince(date)) < 60 { return "just now" }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: date, relativeTo: now)
     }
 
     /// Drops a setup that was waiting on a review the user closed.
@@ -311,7 +376,15 @@ final class AppModel: ObservableObject {
     var conflictGroups: [ConflictGroup] {
         let byFolder = Dictionary(grouping: conflicts) { Self.folder(of: $0.path) }
         return byFolder.map { folder, items in
-            let title = tools.first { $0.storeFolder == folder }?.name ?? (folder.isEmpty ? "Other" : folder)
+            // A profile's folder is "<store folder>@<profile>".
+            let parts = folder.split(separator: "@", maxSplits: 1).map(String.init)
+            let base = parts.first ?? folder
+            let title: String
+            if let tool = tools.first(where: { $0.storeFolder == base }) {
+                title = parts.count > 1 ? "\(tool.name) (\(parts[1]))" : tool.name
+            } else {
+                title = folder.isEmpty ? "Other" : folder
+            }
             return ConflictGroup(title: title, folder: folder,
                                  conflicts: items.sorted { $0.path < $1.path })
         }

@@ -423,7 +423,7 @@ mod tests {
     }
 
     fn tool(name: &str, install: InstallSpec, check: Option<Check>) -> Tool {
-        Tool { name: name.into(), description: None, category: None, store_folder: None, install, check, config: vec![], post_install: vec![], setup: None }
+        Tool { name: name.into(), description: None, category: None, store_folder: None, install, check, config: vec![], post_install: vec![], setup: None, profile: None }
     }
 
     fn h() -> Paths {

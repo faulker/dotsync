@@ -38,6 +38,34 @@ pub struct Tool {
     /// Script run once per Mac after the configs are first put in place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<SetupSpec>,
+    /// Config profile this Mac uses for the tool (from `config.toml`, never
+    /// part of the template). `None` is the default profile.
+    #[serde(skip)]
+    pub profile: Option<String>,
+}
+
+/// Name of the profile kept in the tool's plain store folder.
+pub const DEFAULT_PROFILE: &str = "default";
+
+/// Separates a store folder from a profile name in a profile's folder
+/// (`store/<store_folder>@<profile>/`). Not allowed in tool or folder names.
+pub const PROFILE_SEPARATOR: char = '@';
+
+/// True for a usable profile name: 1 to 40 lowercase letters, digits, '-'
+/// or '_', starting with a letter or digit.
+pub fn valid_profile_name(n: &str) -> bool {
+    n.len() <= 40
+        && n.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// Store folder name for `profile` of a tool whose base folder is `base`.
+pub fn profile_folder(base: &str, profile: &str) -> String {
+    if profile == DEFAULT_PROFILE {
+        base.to_string()
+    } else {
+        format!("{base}{PROFILE_SEPARATOR}{profile}")
+    }
 }
 
 /// One command run after a successful install.
@@ -189,15 +217,26 @@ impl Tool {
         }
     }
 
+    /// Active profile name (`default` when none is set).
+    pub fn profile(&self) -> &str {
+        self.profile.as_deref().filter(|p| !p.is_empty()).unwrap_or(DEFAULT_PROFILE)
+    }
+
+    /// Store folder of the active profile: `store_folder` for the default
+    /// profile, `<store_folder>@<profile>` for any other.
+    pub fn profile_store_folder(&self) -> String {
+        profile_folder(self.store_folder(), self.profile())
+    }
+
     /// Trimmed category, or `None` when unset or blank.
     pub fn category(&self) -> Option<&str> {
         self.category.as_deref().map(str::trim).filter(|c| !c.is_empty())
     }
 }
 
-/// True for a usable tool or store folder name (no '/', no leading '_' or '.').
+/// True for a usable tool or store folder name (no '/' or '@', no leading '_' or '.').
 fn valid_folder_name(n: &str) -> bool {
-    !(n.is_empty() || n.contains('/') || n.starts_with('_') || n.starts_with('.'))
+    !(n.is_empty() || n.contains('/') || n.contains(PROFILE_SEPARATOR) || n.starts_with('_') || n.starts_with('.'))
 }
 
 /// True for `owner/name` with two non-empty parts and no whitespace.
@@ -216,11 +255,11 @@ fn bad(path: &Path, message: impl Into<String>) -> Error {
 pub(crate) fn validate_tool(tool: &Tool, path: &Path) -> Result<()> {
     let n = &tool.name;
     if !valid_folder_name(n) {
-        return Err(bad(path, format!("invalid tool name {n:?} (no '/', must not start with '_' or '.')")));
+        return Err(bad(path, format!("invalid tool name {n:?} (no '/' or '@', must not start with '_' or '.')")));
     }
     if let Some(f) = &tool.store_folder {
         if !valid_folder_name(f) {
-            return Err(bad(path, format!("invalid store folder {f:?} (no '/', must not start with '_' or '.')")));
+            return Err(bad(path, format!("invalid store folder {f:?} (no '/' or '@', must not start with '_' or '.')")));
         }
     }
     if tool.post_install.iter().any(|p| p.command.trim().is_empty()) {

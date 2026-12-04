@@ -13,7 +13,7 @@ struct MenuContentView: View {
     @AppStorage("menu.collapsedToolGroups") private var collapsedStorage = ""
 
     /// Approximate height of one tool card plus the gap after it.
-    private static let toolRowHeight: CGFloat = 60
+    private static let toolRowHeight: CGFloat = 76
     /// Approximate height of a group header plus the gap after it.
     private static let groupHeaderHeight: CGFloat = 28
 
@@ -295,7 +295,9 @@ struct MenuContentView: View {
                                 Task {
                                     await model.run(action, on: tool.name)
                                     // Setup may need a review or a choice; both live in Settings.
-                                    if model.reviewRequest != nil || model.setupChoice != nil { open("settings") }
+                                    if model.reviewRequest != nil || model.setupChoice != nil || model.profileChoice != nil {
+                                        open("settings")
+                                    }
                                 }
                             }
                         }
@@ -303,6 +305,14 @@ struct MenuContentView: View {
                             .disabled(model.busyTool != nil)
                             .help(action.help)
                     }
+                }
+                if let activity = AppModel.activityText(tool) {
+                    Text(activity)
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.mutedForeground)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(activity)
                 }
                 if model.busyTool == tool.name, let action = model.busyAction {
                     Text(action + "...")
@@ -352,10 +362,15 @@ struct MenuContentView: View {
         return "\(formatUnix(target.lastSyncUnix)) · up \(target.uploaded), down \(target.downloaded)"
     }
 
-    /// Brings the app forward and opens a named window. Menu bar apps are not active otherwise.
+    /// Closes the menu bar popover, opens a named window and puts it in front
+    /// with keyboard focus. Menu bar apps are not active otherwise.
     private func open(_ id: String) {
+        let popover = WindowFocus.menuBarPanel()
         NSApp.activate(ignoringOtherApps: true)
         openWindow(id: id)
+        popover?.close()
+        // The window may only exist after this run loop turn.
+        DispatchQueue.main.async { WindowFocus.focus(id: id) }
     }
 
     /// Runs a shell command in a new Terminal window. Used for the Homebrew installer, which needs sudo.
@@ -371,5 +386,27 @@ struct MenuContentView: View {
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
         return "\"\(escaped)\""
+    }
+}
+
+/// Finds and focuses the app's windows from outside SwiftUI.
+enum WindowFocus {
+    /// The visible menu bar popover panel, if any.
+    @MainActor static func menuBarPanel() -> NSWindow? {
+        NSApp.windows.first { window in
+            window.isVisible && (window is NSPanel || String(describing: type(of: window)).contains("MenuBarExtra"))
+                && !window.styleMask.contains(.titled)
+        }
+    }
+
+    /// Brings the SwiftUI window with scene id `id` to the front as the key window.
+    @MainActor static func focus(id: String) {
+        let match = NSApp.windows.first { window in
+            window.styleMask.contains(.titled) && (window.identifier?.rawValue.hasPrefix(id) ?? false)
+        } ?? NSApp.windows.first { $0.styleMask.contains(.titled) && $0.title.lowercased() == id.lowercased() }
+        guard let window = match else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
     }
 }

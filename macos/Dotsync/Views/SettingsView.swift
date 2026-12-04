@@ -520,6 +520,8 @@ private struct ToolsSection: View {
     @State private var reviewing: TemplateReview?
     @State private var query = ""
     @State private var filter: ToolFilter = .all
+    /// Tool the "New profile" sheet is open for.
+    @State private var newProfileTool: ToolInfo?
 
     /// Tools left after the search text and enabled filter.
     private var visibleTools: [ToolInfo] { filter.apply(model.tools, query: query) }
@@ -557,9 +559,15 @@ private struct ToolsSection: View {
                                 .font(.system(size: 11))
                                 .foregroundStyle(theme.mutedForeground)
                         }
+                        if let activity = AppModel.activityText(tool) {
+                            Text(activity)
+                                .font(.system(size: 11))
+                                .foregroundStyle(theme.mutedForeground)
+                        }
                     }
                 }
                 .toggleStyle(.switch)
+                if tool.approved, !tool.entries.isEmpty { profileMenu(tool) }
                 if !tool.enabled {
                     Button("Set up") { Task { await model.setupTool(tool.name) } }
                         .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
@@ -593,6 +601,33 @@ private struct ToolsSection: View {
                     .buttonStyle(ShadcnButtonStyle(kind: .ghost, theme: theme))
             }
         }
+    }
+
+    /// Profile picker: switch to an existing config profile, or make a new one.
+    private func profileMenu(_ tool: ToolInfo) -> some View {
+        let profiles = tool.profiles.isEmpty ? ["default"] : tool.profiles
+        return Menu {
+            ForEach(profiles, id: \.self) { profile in
+                Button {
+                    Task { await model.setToolProfile(tool.name, profile: profile, source: .synced) }
+                } label: {
+                    if profile == tool.profile {
+                        Label(profile, systemImage: "checkmark")
+                    } else {
+                        Text(profile)
+                    }
+                }
+                .disabled(profile == tool.profile)
+            }
+            Divider()
+            Button("New profile...") { newProfileTool = tool }
+        } label: {
+            Text("Profile: \(tool.profile.isEmpty ? "default" : tool.profile)")
+        }
+        .menuStyle(.button)
+        .fixedSize()
+        .disabled(model.busyTool != nil)
+        .help("Config profile this Mac uses for \(tool.name). Each profile keeps its own synced copy of the config files, so one tool can use a work config here and a personal one on another Mac.")
     }
 
     /// Tool list and the two folder actions.
@@ -699,6 +734,30 @@ private struct ToolsSection: View {
                  + (model.setupChoice?.choices.map(\.live).joined(separator: "\n") ?? "")
                  + "\n\nThe one you don't keep is backed up next to it.")
         }
+        .sheet(isPresented: Binding(get: { newProfileTool != nil }, set: { if !$0 { newProfileTool = nil } })) {
+            if let tool = newProfileTool {
+                NewProfileSheet(tool: tool, theme: theme, onCreate: { name, source in
+                    newProfileTool = nil
+                    Task { await model.setToolProfile(tool.name, profile: name, source: source) }
+                }, onCancel: { newProfileTool = nil })
+            }
+        }
+        .confirmationDialog(
+            "Which config profile should this Mac use for \(model.profileChoice?.name ?? "this tool")?",
+            isPresented: Binding(
+                get: { model.profileChoice != nil },
+                // Every button (Escape picks Cancel) clears the choice itself.
+                set: { _ in }
+            ),
+            titleVisibility: .visible
+        ) {
+            ForEach(model.profileChoice?.profiles ?? [], id: \.self) { profile in
+                Button(profile) { Task { await model.resolveProfileChoice(profile) } }
+            }
+            Button("Cancel", role: .cancel) { Task { await model.resolveProfileChoice(nil) } }
+        } message: {
+            Text("Each profile is a separate synced copy of this tool's config. You can switch later in Settings > Tools.")
+        }
         .confirmationDialog(
             "Delete \(pendingDelete ?? "tool")?",
             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
@@ -734,6 +793,74 @@ private struct ToolsSection: View {
         panel.prompt = "Import"
         guard panel.runModal() == .OK, let path = panel.url?.path else { return }
         Task { await model.importFolder(path) }
+    }
+}
+
+/// Sheet for a new config profile: its name, and whether it starts from this
+/// Mac's current files or a copy of another profile.
+private struct NewProfileSheet: View {
+    let tool: ToolInfo
+    var theme: Theme
+    var onCreate: (String, ProfileSource) -> Void
+    var onCancel: () -> Void
+    @State private var name = ""
+    /// "" for this Mac's files, otherwise the profile to copy.
+    @State private var from = ""
+
+    /// The typed name, trimmed.
+    private var trimmed: String { name.trimmingCharacters(in: .whitespaces) }
+
+    /// Profiles the new one can be copied from.
+    private var profiles: [String] { tool.profiles.isEmpty ? ["default"] : tool.profiles }
+
+    /// Name field, source picker and buttons.
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("New config profile for \(tool.name)")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(theme.foreground)
+            ShadcnField(label: "Name", text: $name, theme: theme,
+                        help: "Lowercase letters, digits, - or _, like work or personal.",
+                        placeholder: "work")
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Start from")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(theme.foreground)
+                Picker("", selection: $from) {
+                    Text("This Mac's current config files").tag("")
+                    ForEach(profiles.filter { $0 != trimmed }, id: \.self) { profile in
+                        Text("A copy of the \(profile) profile").tag(profile)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.radioGroup)
+            }
+            if profiles.contains(trimmed) {
+                Text("A \(trimmed) profile already exists. Its files are replaced (the old ones are kept as backups in the store).")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.destructive)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("This Mac switches to the new profile. Your other Macs keep their own profile until you switch them.")
+                .font(.system(size: 11))
+                .foregroundStyle(theme.mutedForeground)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Cancel", action: onCancel)
+                    .buttonStyle(ShadcnButtonStyle(kind: .outline, theme: theme))
+                    .keyboardShortcut(.cancelAction)
+                Button("Create") {
+                    onCreate(trimmed, from.isEmpty ? .local : .clone(from: from))
+                }
+                .buttonStyle(ShadcnButtonStyle(kind: .primary, theme: theme))
+                .keyboardShortcut(.defaultAction)
+                .disabled(trimmed.isEmpty || trimmed == from)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
+        .background(theme.background)
     }
 }
 
@@ -778,7 +905,7 @@ private struct GeneralSection: View {
     }
 }
 
-/// Updates: current version, the auto-update toggle and a "Check now" button.
+/// Updates: current version, the automatic-check toggle and a "Check now" button.
 private struct UpdatesSection: View {
     @ObservedObject var updater: Updater
     var theme: Theme
@@ -787,12 +914,12 @@ private struct UpdatesSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(title: "Updates",
-                          detail: "Dotsync checks GitHub for new releases at launch and once a day.",
+                          detail: "Dotsync checks GitHub for new releases at launch and once a day, and asks before installing one.",
                           theme: theme)
             Text("Current version: \(updater.currentVersion)")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(theme.foreground)
-            Toggle("Automatically install updates", isOn: Binding(
+            Toggle("Check for updates automatically", isOn: Binding(
                 get: { updater.autoUpdate },
                 set: { updater.setAutoUpdate($0) }
             ))
@@ -827,7 +954,9 @@ private struct UpdatesSection: View {
         case .upToDate:
             muted("Dotsync is up to date.")
         case .available(let release):
-            muted("Version \(release.version) is available.")
+            muted(release.version == updater.skippedVersion
+                  ? "Version \(release.version) is available (skipped, so Dotsync won't ask about it)."
+                  : "Version \(release.version) is available.")
         case .installing(let release):
             muted("Installing \(release.version). Dotsync will restart.")
         case .failed(let message):

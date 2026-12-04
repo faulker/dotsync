@@ -156,7 +156,7 @@ pub fn entry_paths(paths: &Paths, tool: &Tool, entry: &ConfigEntry) -> Result<(P
     if !live.is_absolute() {
         return Err(refuse(&live, "live path must be absolute or start with ~ or $HOME"));
     }
-    let store = paths.store_dir.join(tool.store_folder()).join(&entry.store);
+    let store = paths.store_dir.join(tool.profile_store_folder()).join(&entry.store);
     Ok((live, store))
 }
 
@@ -656,6 +656,44 @@ pub fn copy_back(paths: &Paths, tool: &Tool, entry: &ConfigEntry) -> Result<bool
     Ok(true)
 }
 
+/// Seeds `tool`'s store entry (a new or replaced profile) from what this
+/// Mac has at the live path. A symlink is followed, so a live path linked to
+/// another profile copies that profile's content. Returns false, changing
+/// nothing, when nothing is at the live path. An existing store entry is
+/// renamed to `<store>.dotsync-bak-<ts>` first; live is only read.
+pub fn seed_from_live(paths: &Paths, tool: &Tool, entry: &ConfigEntry) -> Result<bool> {
+    let (live, store) = entry_paths(paths, tool, entry)?;
+    seed(&live, &store)
+}
+
+/// Seeds `to`'s store entry from `from`'s (cloning another profile of the
+/// same tool). Returns false when `from` has no such entry. An existing
+/// store entry is renamed to `<store>.dotsync-bak-<ts>` first.
+pub fn seed_from_profile(paths: &Paths, from: &Tool, to: &Tool, entry: &ConfigEntry) -> Result<bool> {
+    let (_, source) = entry_paths(paths, from, entry)?;
+    let (_, store) = entry_paths(paths, to, entry)?;
+    seed(&source, &store)
+}
+
+/// Copies `source` (followed if a symlink) to `store`, backing up anything
+/// already at `store`. False when `source` does not exist.
+fn seed(source: &Path, store: &Path) -> Result<bool> {
+    if !present(source)? {
+        return Ok(false);
+    }
+    // Live already links to this very store entry: it is its own seed.
+    if let (Ok(a), Ok(b)) = (fs::canonicalize(source), fs::canonicalize(store)) {
+        if a == b {
+            return Ok(true);
+        }
+    }
+    if occupied(store)? {
+        backup(store, false)?;
+    }
+    copy_into_place(source, store)?;
+    Ok(true)
+}
+
 /// One-time seed of the store from an existing backup folder. For every
 /// entry with `import_from`, copies `folder/<import_from>` to the entry's
 /// store path unless something is already there (never overwrites). The
@@ -670,7 +708,7 @@ pub fn import_folder(paths: &Paths, tools: &[Tool], folder: &Path, dry_run: bool
                 return Err(refuse(rel, format!("import_from {name:?} in tool {:?} must be a relative path without '..'", tool.name)));
             }
             let source = folder.join(rel);
-            let store = paths.store_dir.join(tool.store_folder()).join(&entry.store);
+            let store = paths.store_dir.join(tool.profile_store_folder()).join(&entry.store);
             let action = if occupied(&store)? {
                 ImportAction::StoreExists
             } else if !present(&source)? {
@@ -707,7 +745,7 @@ mod tests {
 
     /// Builds a tool named `t` with the given entries.
     fn tool(config: Vec<ConfigEntry>) -> Tool {
-        Tool { name: "t".into(), description: None, category: None, store_folder: None, install: InstallSpec::None, check: None, config, post_install: vec![], setup: None }
+        Tool { name: "t".into(), description: None, category: None, store_folder: None, install: InstallSpec::None, check: None, config, post_install: vec![], setup: None, profile: None }
     }
 
     /// Writes `content` to `path`, creating parents.

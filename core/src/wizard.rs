@@ -207,7 +207,7 @@ impl TryFrom<ToolDraft> for Tool {
             Some(script) => Some(SetupSpec { script, env: env_map(d.setup_env)? }),
             None => None,
         };
-        Ok(Tool { name: d.name, description: d.description, category, store_folder, install, check, config, post_install, setup })
+        Ok(Tool { name: d.name, description: d.description, category, store_folder, install, check, config, post_install, setup, profile: None })
     }
 }
 

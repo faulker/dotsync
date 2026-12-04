@@ -256,6 +256,78 @@ struct ShadcnField: View {
     }
 }
 
+/// Editable dropdown styled like `ShadcnField`: type any value, or pick one of
+/// `options` from the chevron menu. Picking "None" clears the field.
+struct ShadcnComboField: View {
+    /// Label above the field. Empty hides it.
+    var label: String
+    /// The edited string.
+    @Binding var text: String
+    /// Values offered in the menu.
+    var options: [String]
+    /// Colors for the current appearance.
+    var theme: Theme
+    /// Muted explanation under the field. Empty hides it.
+    var help: String = ""
+    /// Greyed example text inside the empty field.
+    var placeholder: String = ""
+    /// Title of the menu item that clears the field. Empty hides it.
+    var noneTitle: String = "None"
+
+    /// Label, field with its dropdown button, and help.
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if !label.isEmpty {
+                Text(label)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(theme.foreground)
+            }
+            HStack(spacing: 4) {
+                TextField(placeholder, text: $text)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                Menu {
+                    if !noneTitle.isEmpty {
+                        Button(noneTitle) { text = "" }
+                        if !options.isEmpty { Divider() }
+                    }
+                    ForEach(options, id: \.self) { option in
+                        Button {
+                            text = option
+                        } label: {
+                            if option.caseInsensitiveCompare(text.trimmingCharacters(in: .whitespaces)) == .orderedSame {
+                                Label(option, systemImage: "checkmark")
+                            } else {
+                                Text(option)
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(theme.mutedForeground)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Choose an existing value")
+            }
+            .padding(8)
+            .background(theme.background)
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.radiusMd)
+                    .stroke(theme.input, lineWidth: 1)
+            )
+            if !help.isEmpty {
+                Text(help)
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.mutedForeground)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
 /// Bordered multiline monospaced editor for scripts, styled like `ShadcnField`.
 struct ShadcnTextArea: View {
     /// Label above the editor. Empty hides it.

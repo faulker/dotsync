@@ -40,7 +40,36 @@ CREATE TABLE IF NOT EXISTS conflicts (
     detected_at INTEGER NOT NULL,
     PRIMARY KEY (target_id, path)
 );
+CREATE TABLE IF NOT EXISTS changes (
+    path TEXT PRIMARY KEY,
+    changed_at INTEGER NOT NULL,
+    machine TEXT NOT NULL,
+    file_mtime INTEGER NOT NULL
+);
 ";
+
+/// The last synced change to one store file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeRecord {
+    /// When the file was changed (its modification time on the machine that changed it), Unix seconds.
+    pub changed_at: i64,
+    /// Machine that made the change.
+    pub machine: String,
+    /// Local modification time right after the upload or download. A
+    /// different mtime now means the file changed here since.
+    pub file_mtime: i64,
+}
+
+/// What the state DB knows about the files under one store folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FolderActivity {
+    /// Last recorded change per path.
+    pub changes: HashMap<String, ChangeRecord>,
+    /// Paths with a live (not deleted) base on any target.
+    pub synced: HashSet<String>,
+    /// Latest time any of these files was synced with a target (0 = never).
+    pub last_synced: i64,
+}
 
 /// Columns selected for a [`Conflict`], in [`conflict_from_row`] order.
 const CONFLICT_COLS: &str = "target_id, path, local_hash, remote_hash, local_size, remote_size, \
@@ -175,6 +204,48 @@ impl StateDb {
         rows.collect::<rusqlite::Result<HashSet<_>>>().map_err(db_err)
     }
 
+    /// Records the last change to `path` (replacing any earlier record).
+    pub fn record_change(&self, path: &str, changed_at: i64, machine: &str, file_mtime: i64) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO changes (path, changed_at, machine, file_mtime) VALUES (?1, ?2, ?3, ?4)",
+                params![path, changed_at, machine, file_mtime],
+            )
+            .map(|_| ())
+            .map_err(db_err)
+    }
+
+    /// Change records, synced paths and the last sync time of every path
+    /// that starts with `prefix` (a store folder followed by '/').
+    pub fn folder_activity(&self, prefix: &str) -> Result<FolderActivity> {
+        let len = prefix.chars().count() as i64;
+        let mut out = FolderActivity::default();
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, changed_at, machine, file_mtime FROM changes WHERE substr(path, 1, ?2) = ?1")
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![prefix, len], |r| {
+                Ok((r.get::<_, String>(0)?, ChangeRecord { changed_at: r.get(1)?, machine: r.get(2)?, file_mtime: r.get(3)? }))
+            })
+            .map_err(db_err)?;
+        for row in rows {
+            let (path, rec) = row.map_err(db_err)?;
+            out.changes.insert(path, rec);
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, MAX(synced_at) FROM base WHERE substr(path, 1, ?2) = ?1 AND base_deleted = 0 GROUP BY path")
+            .map_err(db_err)?;
+        let rows = stmt.query_map(params![prefix, len], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).map_err(db_err)?;
+        for row in rows {
+            let (path, at) = row.map_err(db_err)?;
+            out.last_synced = out.last_synced.max(at);
+            out.synced.insert(path);
+        }
+        Ok(out)
+    }
+
     /// Number of open conflicts across all targets.
     pub fn conflict_count(&self) -> Result<u64> {
         self.conn
@@ -226,5 +297,28 @@ mod tests {
         assert!(db.conflict_paths("t").unwrap().contains("a"));
         db.clear_conflict("t", "a").unwrap();
         assert_eq!(db.conflict_count().unwrap(), 0);
+    }
+
+    /// Change records and sync times are found by store-folder prefix only.
+    #[test]
+    fn folder_activity_by_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = StateDb::open(&dir.path().join("state.db")).unwrap();
+        db.record_change("zed/settings.json", 100, "studio", 101).unwrap();
+        db.record_change("zed/settings.json", 200, "laptop", 201).unwrap();
+        db.record_change("zed@work/settings.json", 300, "work", 301).unwrap();
+        let live = BaseState { hash: "h".into(), deleted: false };
+        db.apply_bases("a", &[("zed/settings.json".into(), live.clone())], 50).unwrap();
+        db.apply_bases("b", &[("zed/settings.json".into(), live.clone())], 70).unwrap();
+        db.apply_bases("a", &[("zed/gone.json".into(), BaseState { hash: "h".into(), deleted: true })], 90).unwrap();
+        db.apply_bases("a", &[("zed@work/settings.json".into(), live)], 80).unwrap();
+
+        let act = db.folder_activity("zed/").unwrap();
+        assert_eq!(act.changes.len(), 1);
+        assert_eq!(act.changes["zed/settings.json"], ChangeRecord { changed_at: 200, machine: "laptop".into(), file_mtime: 201 });
+        assert_eq!(act.synced, HashSet::from(["zed/settings.json".to_string()]));
+        assert_eq!(act.last_synced, 70);
+        assert_eq!(db.folder_activity("zed@work/").unwrap().last_synced, 80);
+        assert_eq!(db.folder_activity("nope/").unwrap(), FolderActivity::default());
     }
 }

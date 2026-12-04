@@ -10,7 +10,7 @@ use crate::link::{self, EntryStatus, ImportAction, LinkAction};
 use crate::log::{LogEvent, LogLevel};
 use crate::sync::{start_watching, Conflict, ConflictVersions, EngineStatus, Resolution, SyncEngine, SyncObserver, WatchHandle, WatchOptions};
 use crate::target::{self, S3Secrets, Target};
-use crate::template::{check_enabled_clashes, enabled, load_templates, Check, Strategy, Tool};
+use crate::template::{check_enabled_clashes, enabled, load_templates, profile_folder, valid_profile_name, Check, Strategy, Tool, DEFAULT_PROFILE, PROFILE_SEPARATOR};
 use crate::wizard::{self, AppCandidate, PathSuggestion, ToolDraft};
 use crate::config::CONFIG_VERSION;
 use crate::{Config, Paths};
@@ -80,6 +80,39 @@ pub struct ToolInfo {
     pub entries: Vec<EntryInfo>,
     /// Whether the template has a `[setup]` script.
     pub has_setup: bool,
+    /// Config profile this Mac uses for the tool ("default" unless switched).
+    #[cfg_attr(feature = "ffi", uniffi(default = ""))]
+    pub profile: String,
+    /// Every config profile in the store, "default" first.
+    #[cfg_attr(feature = "ffi", uniffi(default = []))]
+    pub profiles: Vec<String>,
+    /// Newest change to the active profile's files, Unix seconds (0 = none known).
+    #[cfg_attr(feature = "ffi", uniffi(default = 0))]
+    pub last_changed_unix: i64,
+    /// Machine that made that change; empty when unknown.
+    #[cfg_attr(feature = "ffi", uniffi(default = ""))]
+    pub last_changed_by: String,
+    /// True when that change was made on this Mac.
+    #[cfg_attr(feature = "ffi", uniffi(default = false))]
+    pub last_changed_here: bool,
+    /// Latest time the active profile's files were synced with a target, Unix seconds (0 = never).
+    #[cfg_attr(feature = "ffi", uniffi(default = 0))]
+    pub last_synced_unix: i64,
+}
+
+/// Where a new or replaced config profile gets its files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ProfileSource {
+    /// Use the profile's synced files as they are (it must already exist).
+    Synced,
+    /// Copy what this Mac has at the live paths now.
+    Local,
+    /// Copy the files of another profile of the same tool.
+    Clone {
+        /// Profile to copy.
+        from: String,
+    },
 }
 
 /// A newer GitHub release than the one installed by dotsync.
@@ -359,6 +392,82 @@ fn entry_setup(paths: &Paths, tool: &Tool, entry: &crate::template::ConfigEntry)
     })
 }
 
+/// Sets each tool's active profile from this Mac's config.
+fn apply_profiles(tools: &mut [Tool], config: &Config) {
+    for t in tools {
+        t.profile = config.tool_profiles.get(&t.name).filter(|p| p.as_str() != DEFAULT_PROFILE).cloned();
+    }
+}
+
+/// Profiles of `tool` found in the store: "default", then every
+/// `<store_folder>@<name>` folder A to Z, plus the active one if missing.
+fn list_profiles(paths: &Paths, tool: &Tool) -> Vec<String> {
+    let prefix = format!("{}{PROFILE_SEPARATOR}", tool.store_folder());
+    let mut names: Vec<String> = std::fs::read_dir(&paths.store_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_prefix(&prefix)).map(str::to_string))
+        .filter(|n| valid_profile_name(n) && n != DEFAULT_PROFILE)
+        .collect();
+    if tool.profile() != DEFAULT_PROFILE && !names.iter().any(|n| n == tool.profile()) {
+        names.push(tool.profile().to_string());
+    }
+    names.sort();
+    names.insert(0, DEFAULT_PROFILE.to_string());
+    names
+}
+
+/// Modification times of the regular files under `dir`, keyed by store key
+/// (`<prefix><relative path>`). Skips symlinks and names the sync ignores.
+fn store_mtimes(dir: &Path, prefix: &str, out: &mut Vec<(String, i64)>) {
+    let Ok(items) = std::fs::read_dir(dir) else { return };
+    for item in items.flatten() {
+        let name = item.file_name().to_string_lossy().into_owned();
+        if crate::sync::scan::is_ignored_name(&name) {
+            continue;
+        }
+        let Ok(kind) = item.file_type() else { continue };
+        let key = format!("{prefix}{name}");
+        if kind.is_dir() {
+            store_mtimes(&item.path(), &format!("{key}/"), out);
+        } else if kind.is_file() {
+            let mtime = item
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            out.push((key, mtime));
+        }
+    }
+}
+
+/// Last change to the files in `folder` (a store folder name): (when, by
+/// which machine, made here) and the last time they synced. A file whose
+/// mtime no longer matches its recorded sync was edited here since.
+fn folder_activity(paths: &Paths, db: Option<&crate::sync::StateDb>, folder: &str, machine: &str) -> (i64, String, bool, i64) {
+    let prefix = format!("{folder}/");
+    let mut files = Vec::new();
+    store_mtimes(&paths.store_dir.join(folder), &prefix, &mut files);
+    let act = db.and_then(|db| db.folder_activity(&prefix).ok()).unwrap_or_default();
+    let mut best: (i64, String, bool) = (0, String::new(), false);
+    for (key, mtime) in files {
+        let candidate = match act.changes.get(&key) {
+            Some(rec) if rec.file_mtime == mtime => (rec.changed_at, rec.machine.clone(), rec.machine == machine),
+            // Synced before changes were recorded: the origin is unknown.
+            None if act.synced.contains(&key) => (mtime, String::new(), false),
+            _ => (mtime, machine.to_string(), true),
+        };
+        if candidate.0 > best.0 {
+            best = candidate;
+        }
+    }
+    (best.0, best.1, best.2, act.last_synced)
+}
+
 impl Dotsync {
     /// Builds the object from paths and a keychain: loads (or defaults) the
     /// config and the templates, creating the templates folder if needed.
@@ -395,6 +504,8 @@ impl Dotsync {
             // switch on tools that were approved meanwhile.
             config.save(&paths.config_file)?;
         }
+        let mut tools = tools;
+        apply_profiles(&mut tools, &config);
         let inner = Inner { config, tools, engine: None, watch: None, observer: None, paused: false, approvals };
         Ok(Arc::new(Dotsync { paths, keychain, inner: Mutex::new(inner) }))
     }
@@ -559,10 +670,13 @@ impl Dotsync {
         let inner = lock(&self.inner)?;
         let brew = find_brew_real();
         let on: Vec<&str> = enabled(&inner.tools, &inner.config).iter().map(|t| t.name.as_str()).collect();
+        let db = if self.paths.state_db.exists() { crate::sync::StateDb::open(&self.paths.state_db).ok() } else { None };
+        let machine = inner.config.machine_name.clone();
         Ok(inner
             .tools
             .iter()
-            .map(|t| ToolInfo {
+            .map(|t| (t, folder_activity(&self.paths, db.as_ref(), &t.profile_store_folder(), &machine)))
+            .map(|(t, (changed, by, here, synced))| ToolInfo {
                 name: t.name.clone(),
                 description: t.description.clone().unwrap_or_default(),
                 category: t.category().unwrap_or_default().to_string(),
@@ -588,6 +702,12 @@ impl Dotsync {
                     })
                     .collect(),
                 has_setup: t.setup.is_some(),
+                profile: t.profile().to_string(),
+                profiles: list_profiles(&self.paths, t),
+                last_changed_unix: changed,
+                last_changed_by: by,
+                last_changed_here: here,
+                last_synced_unix: synced,
             })
             .collect())
     }
@@ -797,6 +917,97 @@ impl Dotsync {
         Ok(out)
     }
 
+    /// Config profiles of tool `name` in the store, "default" first.
+    pub fn tool_profiles(&self, name: String) -> Result<Vec<String>, DotsyncError> {
+        let inner = lock(&self.inner)?;
+        let tool = inner.tools.iter().find(|t| t.name == name).ok_or_else(|| fail(format!("unknown tool {name:?}")))?;
+        Ok(list_profiles(&self.paths, tool))
+    }
+
+    /// Switches tool `name` on this Mac to config profile `profile`, which
+    /// may be new. `source` says where its files come from: `Synced` uses the
+    /// profile as it is in the store (it must exist), `Local` copies this
+    /// Mac's current files into it, and `Clone` copies another profile. For
+    /// `Local` and `Clone`, files the profile already had are kept as
+    /// `*.dotsync-bak-<ts>` in the store. Copy-strategy edits are saved to the
+    /// old profile first. When the tool is enabled here its live paths are
+    /// then pointed at the profile; otherwise the choice is only recorded and
+    /// setting the tool up uses it. The profile choice is per Mac.
+    pub fn set_tool_profile(&self, name: String, profile: String, source: ProfileSource) -> Result<Vec<LinkReport>, DotsyncError> {
+        let profile = profile.trim().to_string();
+        if !valid_profile_name(&profile) {
+            return Err(fail(format!(
+                "invalid profile name {profile:?}: use 1 to 40 lowercase letters, digits, '-' or '_', starting with a letter or digit"
+            )));
+        }
+        let old = self.approved_tool(&name)?;
+        let existing = list_profiles(&self.paths, &old);
+        let exists = existing.contains(&profile) && self.paths.store_dir.join(profile_folder(old.store_folder(), &profile)).is_dir();
+        let mut new = old.clone();
+        new.profile = (profile != DEFAULT_PROFILE).then(|| profile.clone());
+        let active_here = {
+            let inner = lock(&self.inner)?;
+            active(&inner).iter().any(|t| t.name == name)
+        };
+        let mut out = Vec::new();
+        if active_here {
+            // Keep edits made to copy-strategy files in the profile being left.
+            for e in &old.config {
+                if let Err(err) = link::copy_back(&self.paths, &old, e) {
+                    return Err(fail(format!("could not save {} to profile {:?}: {err}", e.live, old.profile())));
+                }
+            }
+        }
+        match &source {
+            ProfileSource::Synced if !exists && profile != DEFAULT_PROFILE => {
+                return Err(fail(format!("tool {name:?} has no profile {profile:?} yet; create it from this Mac's files or a copy of another profile")));
+            }
+            ProfileSource::Synced => {}
+            ProfileSource::Local => {
+                for e in &new.config {
+                    link::seed_from_live(&self.paths, &new, e)?;
+                }
+            }
+            ProfileSource::Clone { from } => {
+                if !existing.contains(from) {
+                    return Err(fail(format!("tool {name:?} has no profile {from:?} to copy")));
+                }
+                if *from == profile {
+                    return Err(fail(format!("profile {profile:?} cannot be copied onto itself")));
+                }
+                let mut src = old.clone();
+                src.profile = (from != DEFAULT_PROFILE).then(|| from.clone());
+                for e in &new.config {
+                    link::seed_from_profile(&self.paths, &src, &new, e)?;
+                }
+            }
+        }
+        // A profile with no files yet still gets its folder, so it is listed.
+        let folder = self.paths.store_dir.join(new.profile_store_folder());
+        std::fs::create_dir_all(&folder).map_err(|e| fail(format!("could not create {}: {e}", folder.display())))?;
+        {
+            let mut inner = lock(&self.inner)?;
+            if profile == DEFAULT_PROFILE {
+                inner.config.tool_profiles.remove(&name);
+            } else {
+                inner.config.tool_profiles.insert(name.clone(), profile.clone());
+            }
+            self.save(&inner)?;
+            let config = inner.config.clone();
+            apply_profiles(&mut inner.tools, &config);
+            self.rebuild(&mut inner)?;
+        }
+        if active_here {
+            for e in &new.config {
+                out.push(match link::link(&self.paths, &new, e, false) {
+                    Ok(o) => link_report(&o),
+                    Err(err) => error_report(&new, &e.live, &err),
+                });
+            }
+        }
+        Ok(out)
+    }
+
     /// The folder holding tool template TOML files.
     pub fn templates_dir(&self) -> String {
         self.paths.templates_dir.display().to_string()
@@ -807,8 +1018,9 @@ impl Dotsync {
     /// it is cheap to call after every sync. Returns the names of tools that
     /// were not loaded before.
     pub fn reload_templates(&self) -> Result<Vec<String>, DotsyncError> {
-        let tools = load_templates(&self.paths.templates_dir)?;
+        let mut tools = load_templates(&self.paths.templates_dir)?;
         let mut inner = lock(&self.inner)?;
+        apply_profiles(&mut tools, &inner.config);
         if tools == inner.tools {
             return Ok(vec![]);
         }
@@ -886,6 +1098,9 @@ impl Dotsync {
         for e in &mut tool.config {
             e.import_from = old_tool.config.iter().find(|o| o.live == e.live).and_then(|o| o.import_from.clone());
         }
+        tool.profile = old_tool.profile.clone();
+        let other_profiles: Vec<String> =
+            list_profiles(&self.paths, &old_tool).into_iter().filter(|p| p != DEFAULT_PROFILE).collect();
         let text = toml::to_string(&tool).map_err(|e| fail(format!("could not serialize template: {e}")))?;
         let renamed = tool.name != old_tool.name;
         let refolded = tool.store_folder() != old_tool.store_folder();
@@ -893,6 +1108,24 @@ impl Dotsync {
         let new_store = self.paths.store_dir.join(tool.store_folder());
         if refolded && new_store.exists() {
             return Err(fail(format!("store folder {} already exists; pick another name", new_store.display())));
+        }
+        // Other profiles live in sibling folders and move along with the tool.
+        let profile_moves: Vec<(std::path::PathBuf, std::path::PathBuf)> = if refolded {
+            other_profiles
+                .iter()
+                .map(|p| {
+                    (
+                        self.paths.store_dir.join(profile_folder(old_tool.store_folder(), p)),
+                        self.paths.store_dir.join(profile_folder(tool.store_folder(), p)),
+                    )
+                })
+                .filter(|(from, _)| from.is_dir())
+                .collect()
+        } else {
+            vec![]
+        };
+        if let Some((_, to)) = profile_moves.iter().find(|(_, to)| to.exists()) {
+            return Err(fail(format!("store folder {} already exists; pick another name", to.display())));
         }
 
         // Link entries that are symlinked now, keyed by live path.
@@ -913,12 +1146,36 @@ impl Dotsync {
         if moved {
             std::fs::rename(&old_store, &new_store).map_err(|e| fail(format!("could not move {} to {}: {e}", old_store.display(), new_store.display())))?;
         }
+        let mut profiles_moved = Vec::new();
+        for (from, to) in &profile_moves {
+            if let Err(e) = std::fs::rename(from, to) {
+                for (f, t) in profiles_moved.iter().rev() {
+                    let _ = std::fs::rename(t, f);
+                }
+                if moved {
+                    let _ = std::fs::rename(&new_store, &old_store);
+                }
+                return Err(fail(format!("could not move {} to {}: {e}", from.display(), to.display())));
+            }
+            profiles_moved.push((from.clone(), to.clone()));
+        }
+        if renamed {
+            // The profile choice follows the tool to its new name.
+            let mut inner = lock(&self.inner)?;
+            if let Some(p) = inner.config.tool_profiles.remove(&old_tool.name) {
+                inner.config.tool_profiles.insert(tool.name.clone(), p);
+                self.save(&inner)?;
+            }
+        }
         let written = wizard::write_template_replacing(&dir, &tool.name, &text);
         let written = match written {
             Ok(p) => p,
             Err(e) => {
                 if moved {
                     let _ = std::fs::rename(&new_store, &old_store);
+                }
+                for (f, t) in profiles_moved.iter().rev() {
+                    let _ = std::fs::rename(t, f);
                 }
                 return Err(e);
             }
@@ -933,6 +1190,9 @@ impl Dotsync {
             let _ = std::fs::write(&old_file, &old_text);
             if moved {
                 let _ = std::fs::rename(&new_store, &old_store);
+            }
+            for (f, t) in profiles_moved.iter().rev() {
+                let _ = std::fs::rename(t, f);
             }
             let _ = self.reload_templates();
             return Err(e);
@@ -968,10 +1228,13 @@ impl Dotsync {
         }
         self.reload_templates()?;
         let mut inner = lock(&self.inner)?;
+        let had_profile = inner.config.tool_profiles.remove(&name).is_some();
         if inner.config.enabled_tools.contains(&name) {
             inner.config.enabled_tools.retain(|n| *n != name);
             self.save(&inner)?;
             self.rebuild(&mut inner)?;
+        } else if had_profile {
+            self.save(&inner)?;
         }
         Ok(())
     }
@@ -1370,6 +1633,118 @@ mod tests {
         ds.sync_target("f".into()).unwrap();
         assert_eq!(std::fs::read_to_string(remote.path().join("demo-work/demo.conf")).unwrap(), "work");
         assert!(ds.sync_target("nope".into()).is_err());
+    }
+
+    /// Profiles: a new one from this Mac's files, one cloned from another,
+    /// switching back to a synced one, the per-Mac choice surviving a
+    /// restart, and the store layout (`demo/`, `demo@work/`).
+    #[test]
+    fn config_profiles_switch_create_and_clone() {
+        let root = tempfile::tempdir().unwrap();
+        let open = || Dotsync::with_keychain(Some(root.path().display().to_string()), "dotsync-test-profiles".into()).unwrap();
+        let ds = open();
+        std::fs::write(Path::new(&ds.templates_dir()).join("demo.toml"), TPL).unwrap();
+        ds.reload_templates().unwrap();
+        approve(&ds, "demo");
+        let live = root.path().join("demo.conf");
+        let store = root.path().join("Library/Application Support/dotsync/store");
+        std::fs::write(&live, "personal").unwrap();
+        ds.adopt("demo".into(), false, false).unwrap();
+        assert_eq!(ds.tool_profiles("demo".into()).unwrap(), ["default"]);
+
+        // Synced needs an existing profile; names are checked.
+        assert!(ds.set_tool_profile("demo".into(), "work".into(), ProfileSource::Synced).is_err());
+        assert!(ds.set_tool_profile("demo".into(), "Bad Name".into(), ProfileSource::Local).is_err());
+
+        // New profile from this Mac's files: a copy, and live now points at it.
+        ds.set_tool_profile("demo".into(), "work".into(), ProfileSource::Local).unwrap();
+        assert_eq!(std::fs::read_link(&live).unwrap(), store.join("demo@work/demo.conf"));
+        std::fs::write(&live, "work").unwrap();
+        assert_eq!(std::fs::read_to_string(store.join("demo/demo.conf")).unwrap(), "personal");
+        let info = &ds.tools().unwrap()[0];
+        assert_eq!((info.profile.as_str(), info.profiles.clone()), ("work", vec!["default".to_string(), "work".to_string()]));
+        assert!(info.entries[0].store.ends_with("demo@work/demo.conf"));
+        assert_eq!(info.entries[0].status, "linked");
+
+        // Clone another profile.
+        ds.set_tool_profile("demo".into(), "spare".into(), ProfileSource::Clone { from: "default".into() }).unwrap();
+        assert_eq!(std::fs::read_to_string(&live).unwrap(), "personal");
+        assert!(ds.set_tool_profile("demo".into(), "x".into(), ProfileSource::Clone { from: "nope".into() }).is_err());
+
+        // Back to an existing profile, as synced.
+        ds.set_tool_profile("demo".into(), "work".into(), ProfileSource::Synced).unwrap();
+        assert_eq!(std::fs::read_to_string(&live).unwrap(), "work");
+        drop(ds);
+
+        // The choice is per Mac and survives a restart.
+        let ds = open();
+        assert_eq!(ds.tools().unwrap()[0].profile, "work");
+        assert_eq!(ds.tool_profiles("demo".into()).unwrap(), ["default", "spare", "work"]);
+        ds.set_tool_profile("demo".into(), "default".into(), ProfileSource::Synced).unwrap();
+        assert_eq!(std::fs::read_to_string(&live).unwrap(), "personal");
+        let cfg = std::fs::read_to_string(root.path().join("Library/Application Support/dotsync/config.toml")).unwrap();
+        assert!(!cfg.contains("tool_profiles"), "{cfg}");
+    }
+
+    /// Renaming a tool moves its profile folders and keeps this Mac's choice.
+    #[test]
+    fn rename_moves_profile_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let ds = Dotsync::with_keychain(Some(root.path().display().to_string()), "dotsync-test-profile-rename".into()).unwrap();
+        std::fs::write(Path::new(&ds.templates_dir()).join("demo.toml"), TPL).unwrap();
+        ds.reload_templates().unwrap();
+        approve(&ds, "demo");
+        let live = root.path().join("demo.conf");
+        std::fs::write(&live, "a").unwrap();
+        ds.adopt("demo".into(), false, false).unwrap();
+        ds.set_tool_profile("demo".into(), "work".into(), ProfileSource::Local).unwrap();
+        let mut draft = ds.tool_draft("demo".into()).unwrap();
+        draft.name = "demo2".into();
+        ds.update_template("demo".into(), draft).unwrap();
+        let store = root.path().join("Library/Application Support/dotsync/store");
+        assert!(store.join("demo2@work/demo.conf").is_file() && !store.join("demo@work").exists());
+        let info = &ds.tools().unwrap()[0];
+        assert_eq!((info.name.as_str(), info.profile.as_str()), ("demo2", "work"));
+        assert_eq!(std::fs::read_link(&live).unwrap(), store.join("demo2@work/demo.conf"));
+    }
+
+    /// The last-changed line: an unsynced edit is this Mac's; after a sync it
+    /// is recorded with this machine's name; a download shows the other Mac.
+    #[test]
+    fn last_changed_tracks_local_and_remote() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let remote = tempfile::tempdir().unwrap();
+        let ds = Dotsync::with_keychain(Some(root.path().display().to_string()), "dotsync-test-changed".into()).unwrap();
+        std::fs::write(Path::new(&ds.templates_dir()).join("demo.toml"), TPL).unwrap();
+        ds.reload_templates().unwrap();
+        approve(&ds, "demo");
+        ds.upsert_folder_target("f".into(), remote.path().display().to_string()).unwrap();
+        let mut s = ds.settings().unwrap();
+        s.machine_name = "mac-a".into();
+        ds.update_settings(s).unwrap();
+        assert_eq!(ds.tools().unwrap()[0].last_changed_unix, 0);
+
+        std::fs::write(root.path().join("demo.conf"), "one").unwrap();
+        ds.adopt("demo".into(), false, false).unwrap();
+        let info = ds.tools().unwrap().remove(0);
+        assert!(info.last_changed_unix > 0 && info.last_changed_here && info.last_synced_unix == 0);
+        ds.sync_now().unwrap();
+        let info = ds.tools().unwrap().remove(0);
+        assert!(info.last_changed_here && info.last_synced_unix > 0);
+        assert_eq!(info.last_changed_by, "mac-a");
+
+        // Another Mac pulls it: the change is mac-a's, not its own.
+        let b = Dotsync::with_keychain(Some(other.path().display().to_string()), "dotsync-test-changed-b".into()).unwrap();
+        let mut s = b.settings().unwrap();
+        s.machine_name = "mac-b".into();
+        b.update_settings(s).unwrap();
+        b.upsert_folder_target("f".into(), remote.path().display().to_string()).unwrap();
+        b.sync_now().unwrap();
+        b.reload_templates().unwrap();
+        let info = b.tools().unwrap().remove(0);
+        assert_eq!((info.last_changed_by.as_str(), info.last_changed_here), ("mac-a", false));
+        assert!(info.last_synced_unix > 0);
     }
 
     /// A template that arrives after first run (as one synced from another

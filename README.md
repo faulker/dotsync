@@ -92,12 +92,15 @@ Signing is optional. Without secrets, builds are ad-hoc signed. Set `APPLE_CERTI
 
 There can be one `s3` target and one `folder` target. Adding a second of the same kind fails; edit the existing one instead (in the app, or by re-running `dotsync target add` with the same id). When editing an S3 target in the app, leave the keys blank to keep the ones in the Keychain.
 
-`enabled_tools` lists exactly the tools that are on for this Mac. It is per Mac and never syncs. Configs written by older versions (no `version` key, where an empty list meant "all") are upgraded on launch to list the tools approved on that Mac.
+`enabled_tools` lists exactly the tools that are on for this Mac. It is per Mac and never syncs. So is `tool_profiles`, which maps a tool to the config profile this Mac uses (see Config profiles). Tools not listed use `default`. Configs written by older versions (no `version` key, where an empty list meant "all") are upgraded on launch to list the tools approved on that Mac.
 
 ```toml
 version = 2
 machine_name = "studio"
 enabled_tools = ["zed", "ghostty", "zsh"]
+
+[tool_profiles]
+zed = "work"
 
 [sync]
 poll_interval_secs = 300
@@ -211,11 +214,28 @@ Scripts in `script`, `multi_step`, `download` and `[setup]` get these environmen
 
 These win over an `env` entry with the same name.
 
+### Config profiles
+
+One tool can keep several synced versions of its config, called profiles. Use them when you install the same apps everywhere but want, say, a work config on your work laptop and a personal one at home. The install, checks and live paths stay the same; only the config files differ.
+
+- The `default` profile lives in `store/<store_folder>/`, as before. Any other profile lives next to it in `store/<store_folder>@<profile>/`, so every profile syncs to every Mac.
+- Each Mac picks a profile per tool, saved in its own `config.toml` (`tool_profiles`). Switching relinks the live paths to that profile's copy. Copy-strategy files are saved to the profile you leave first.
+- Pick one from **Profile** on the tool in Settings > Tools. **New profile...** starts a profile from this Mac's current config files or as a copy of another profile, then switches to it. If the name is already taken, its old files are kept as `*.dotsync-bak-<timestamp>` in the store.
+- Setting up a tool that already has several profiles asks which one this Mac should use first, then carries on as usual (including the "Use synced config" or "Keep this Mac's config" choice).
+- Profile names use lowercase letters, digits, `-` and `_`. Tool names and store folders can't contain `@`.
+
+```bash
+dotsync profile zed                 # list profiles; * marks this Mac's
+dotsync profile zed work --local    # new (or replaced) profile from this Mac's files
+dotsync profile zed spare --from work
+dotsync profile zed default         # switch to an existing profile
+```
+
 ### Separate setups for the same app
 
-`store_folder` lets two templates manage the same live path with separate synced copies. For example, `zed-work` (`store_folder = "zed-work"`) and `zed-personal` (`store_folder = "zed-personal"`) can both point at `~/.config/zed/settings.json`. Turn on `zed-work` on your work Mac and `zed-personal` on your personal Mac. Both folders sync to every Mac, but each Mac only links the one it has enabled. dotsync refuses to enable two tools that share a live path on the same Mac, and a new tool that would clash is saved switched off. The wizard has an optional "Store folder" field for this.
+Config profiles (above) are usually simpler. `store_folder` also lets two templates manage the same live path with separate synced copies. For example, `zed-work` (`store_folder = "zed-work"`) and `zed-personal` (`store_folder = "zed-personal"`) can both point at `~/.config/zed/settings.json`. Turn on `zed-work` on your work Mac and `zed-personal` on your personal Mac. Both folders sync to every Mac, but each Mac only links the one it has enabled. dotsync refuses to enable two tools that share a live path on the same Mac, and a new tool that would clash is saved switched off. The wizard has an optional "Store folder" field for this.
 
-You can also add a tool from Settings > Tools, using the "Add tool..." button that opens a wizard. Pick an app from /Applications, ~/Applications, or your Homebrew casks and formulae (or type one in), and the pick fills in the name, install method, and installed check. Then set the install method and check, tick any suggested config paths that exist on this Mac or add your own, and choose link or copy for each (preference plists default to copy). Save stays disabled until the exact TOML validates, and saving writes `<name>.toml` to the templates folder, enables the tool, and never overwrites an existing template. After saving, "Adopt now" shows a dry run first and only moves the live files into the store once you confirm. If the tool has no config files (or the dry run finds nothing to move), you just get a Finish button. The wizard doesn't set `import_from`, so add that by hand if you need it.
+You can also add a tool from Settings > Tools, using the "Add tool..." button that opens a wizard. Pick an app from /Applications, ~/Applications, or your Homebrew casks and formulae (or type one in), and the pick fills in the name, install method, and installed check. Category is a dropdown of the categories your tools already use, and you can type a new one into it. Then set the install method and check, tick any suggested config paths that exist on this Mac or add your own, and choose link or copy for each (preference plists default to copy). Save stays disabled until the exact TOML validates, and saving writes `<name>.toml` to the templates folder, enables the tool, and never overwrites an existing template. After saving, "Adopt now" shows a dry run first and only moves the live files into the store once you confirm. If the tool has no config files (or the dry run finds nothing to move), you just get a Finish button. The wizard doesn't set `import_from`, so add that by hand if you need it.
 
 Each tool in Settings > Tools also has **Edit**, **Duplicate** and **Delete**. Duplicate opens the wizard filled in from that tool as a new one named `<name>-copy`, with a blank store folder so the copy keeps its own synced files. Edit opens the same wizard filled in from the current template, and saving rewrites it as `<name>.toml` (any comments in the old file are lost, but `import_from` values are kept). If you remove a path that was linked, dotsync turns that symlink back into a real file first. Changing a tool's store folder (or renaming a tool that has none) moves the old folder to the new one and relinks its files on this Mac. Your other Macs get the new template through sync, but you need to use "Use synced" there (`dotsync link` on the CLI) to repoint their symlinks. Delete removes only the template, which also syncs to every Mac. Live files, symlinks, and the `store/<name>/` data are left alone.
 
@@ -332,6 +352,7 @@ dotsync adopt TOOL [--force] [--dry-run]
 dotsync unlink [--dry-run] [TOOL]
 dotsync import FOLDER [--dry-run]
 dotsync setup TOOL [--keep-local|--use-synced]
+dotsync profile TOOL [PROFILE] [--local | --from PROFILE]
 dotsync run-setup TOOL
 dotsync update [--check] [TOOL]
 dotsync status
@@ -354,7 +375,7 @@ dotsync target remove ID
 
 The menu bar icon follows the engine: a check when idle, the sync arrows while a pass runs, a pause mark when paused, an exclamation circle on error, and a triangle when a file is in conflict.
 
-The popover shows the last sync time, one line per target, Sync now, and Pause or Resume. Each tool is a card with its install and link state and Install, Link, and Adopt. If Homebrew is missing, a banner offers to open Terminal with the official installer. Dotsync does not run that installer itself, because it needs an interactive sudo.
+The popover shows the last sync time, one line per target, Sync now, and Pause or Resume. Each tool is a card with its install and link state and Install, Link, and Adopt. Under it, a line says when the tool's config files last changed and where (for example "Changed 2 hr. ago on this Mac · synced 5 min. ago", or "on studio" when the change came from another Mac), plus the profile when the tool has more than one. Settings > Tools shows the same line. Opening Settings, Logs or Conflicts closes the popover and puts that window in front. If Homebrew is missing, a banner offers to open Terminal with the official installer. Dotsync does not run that installer itself, because it needs an interactive sudo.
 
 Settings has five sections:
 
@@ -362,11 +383,11 @@ Settings has five sections:
 - **Schedule.** How often to check other Macs (default 300 seconds) and how long to wait after a local edit (default 10 seconds).
 - **Tools.** Add, edit, delete, enable or disable a template, open the templates folder, import an existing backup folder.
 - **General.** Machine name, and launch at login.
-- **Updates.** The running version, an "Automatically install updates" toggle (on by default), and Check now.
+- **Updates.** The running version, a "Check for updates automatically" toggle (on by default), and Check now.
 
 ### Auto-update
 
-The app checks [GitHub releases](https://github.com/faulker/dotsync/releases) at launch and once a day while auto-update is on. When it finds a newer release it downloads `Dotsync-vX.Y.Z-macos.zip`, checks it against the release's `checksums-sha256.txt`, confirms the bundle id, version and code signature (and, if the running app is Developer ID signed, the same team), then swaps the app in place and relaunches. With auto-update off, nothing runs on its own; Check now reports a new version and offers an Install button.
+The app checks [GitHub releases](https://github.com/faulker/dotsync/releases) at launch and once a day while automatic checks are on. When it finds a newer release it asks first: **Update now**, **Later** (ask again at the next check), or **Skip this version** (don't ask about that version again; a newer one still asks). Update now downloads `Dotsync-vX.Y.Z-macos.zip`, checks it against the release's `checksums-sha256.txt`, confirms the bundle id, version and code signature (and, if the running app is Developer ID signed, the same team), then swaps the app in place and relaunches. Check now in Settings never installs on its own; it reports a new version (even a skipped one) and offers an Install button. With automatic checks off, nothing runs on its own.
 
 The app has to live in a folder it can write to (such as `/Applications`) and not be running from a Gatekeeper-translocated copy. Debug builds never check on their own, so a dev build is never replaced by a release. Only the app updates itself; update the CLI from the release page.
 

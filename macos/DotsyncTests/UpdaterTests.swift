@@ -28,6 +28,20 @@ private final class MockInstaller: UpdateInstalling {
     }
 }
 
+/// Prompter that returns a fixed answer and records what it was asked about.
+private final class MockPrompter: UpdatePrompting {
+    var answer: UpdateChoice
+    private(set) var asked: [Release] = []
+
+    init(_ answer: UpdateChoice = .later) { self.answer = answer }
+
+    /// Records the release and returns the canned answer.
+    @MainActor func ask(_ release: Release, currentVersion: String) async -> UpdateChoice {
+        asked.append(release)
+        return answer
+    }
+}
+
 /// Tests for version comparison, release parsing, checksum checks and the updater's state.
 @MainActor
 final class UpdaterTests: XCTestCase {
@@ -56,8 +70,9 @@ final class UpdaterTests: XCTestCase {
 
     /// An updater on the test defaults, running version 1.0.0.
     private func updater(_ source: MockReleaseSource, _ installer: MockInstaller,
+                         prompter: MockPrompter = MockPrompter(),
                          now: @escaping () -> Date = Date.init) -> Updater {
-        Updater(source: source, installer: installer, defaults: defaults, currentVersion: "1.0.0", now: now)
+        Updater(source: source, installer: installer, prompter: prompter, defaults: defaults, currentVersion: "1.0.0", now: now)
     }
 
     // MARK: AppVersion
@@ -131,7 +146,7 @@ final class UpdaterTests: XCTestCase {
 
     // MARK: Updater
 
-    /// Auto-update defaults to on and the version comes from init.
+    /// Automatic checks default to on and the version comes from init.
     func testDefaults() {
         let u = updater(MockReleaseSource(.success(release("v1.0.0"))), MockInstaller())
         XCTAssertTrue(u.autoUpdate)
@@ -151,24 +166,59 @@ final class UpdaterTests: XCTestCase {
         XCTAssertNotNil(defaults.object(forKey: Updater.lastCheckKey))
     }
 
-    /// With auto-update on, a newer release is installed straight away.
-    func testCheckNowInstallsWhenAutoUpdateOn() async {
+    /// Check now never installs or asks: it reports, and Install installs.
+    func testCheckNowOnlyReports() async {
         let installer = MockInstaller()
-        let u = updater(MockReleaseSource(.success(release("v1.1.0"))), installer)
-        await u.checkNow()
-        XCTAssertEqual(installer.installed, [release("v1.1.0")])
-    }
-
-    /// With auto-update off, Check now only reports; Install installs.
-    func testCheckNowOnlyReportsWhenAutoUpdateOff() async {
-        defaults.set(false, forKey: Updater.autoUpdateKey)
-        let installer = MockInstaller()
-        let u = updater(MockReleaseSource(.success(release("v1.1.0"))), installer)
+        let prompter = MockPrompter(.install)
+        let u = updater(MockReleaseSource(.success(release("v1.1.0"))), installer, prompter: prompter)
         await u.checkNow()
         XCTAssertEqual(u.phase, .available(release("v1.1.0")))
         XCTAssertTrue(installer.installed.isEmpty)
+        XCTAssertTrue(prompter.asked.isEmpty)
         await u.installAvailable()
         XCTAssertEqual(installer.installed, [release("v1.1.0")])
+    }
+
+    /// An automatic check asks first; "Update now" installs.
+    func testAutomaticCheckAsksThenInstalls() async {
+        let installer = MockInstaller()
+        let prompter = MockPrompter(.install)
+        let u = updater(MockReleaseSource(.success(release("v1.1.0"))), installer, prompter: prompter)
+        await u.launchCheck()
+        XCTAssertEqual(prompter.asked, [release("v1.1.0")])
+        XCTAssertEqual(installer.installed, [release("v1.1.0")])
+    }
+
+    /// "Later" installs nothing and leaves the release available.
+    func testLaterInstallsNothing() async {
+        let installer = MockInstaller()
+        let prompter = MockPrompter(.later)
+        let u = updater(MockReleaseSource(.success(release("v1.1.0"))), installer, prompter: prompter)
+        await u.launchCheck()
+        XCTAssertEqual(prompter.asked.count, 1)
+        XCTAssertTrue(installer.installed.isEmpty)
+        XCTAssertEqual(u.phase, .available(release("v1.1.0")))
+    }
+
+    /// "Skip this version" stops automatic checks asking about it (and is
+    /// remembered), but a newer release asks again.
+    func testSkipThisVersion() async {
+        var clock = Date(timeIntervalSince1970: 1_000_000)
+        let source = MockReleaseSource(.success(release("v1.1.0")))
+        let prompter = MockPrompter(.skip)
+        let u = updater(source, MockInstaller(), prompter: prompter, now: { clock })
+        await u.launchCheck()
+        XCTAssertEqual(u.skippedVersion, "1.1.0")
+        XCTAssertEqual(defaults.string(forKey: Updater.skippedVersionKey), "1.1.0")
+        clock += Updater.checkInterval
+        await u.scheduledCheck()
+        XCTAssertEqual(prompter.asked.count, 1)
+        XCTAssertEqual(u.phase, .available(release("v1.1.0")))
+
+        source.result = .success(release("v1.2.0"))
+        clock += Updater.checkInterval
+        await u.scheduledCheck()
+        XCTAssertEqual(prompter.asked.last, release("v1.2.0"))
     }
 
     /// Launch and scheduled checks don't run when auto-update is off.
@@ -201,13 +251,13 @@ final class UpdaterTests: XCTestCase {
     func testFailuresAreReported() async {
         let source = MockReleaseSource(.failure(UpdateError.badResponse(500)))
         let installer = MockInstaller()
-        let u = updater(source, installer)
+        let u = updater(source, installer, prompter: MockPrompter(.install))
         await u.checkNow()
         XCTAssertEqual(u.phase, .failed("GitHub returned HTTP 500."))
 
         source.result = .success(release("v2.0.0"))
         installer.error = UpdateError.checksumMismatch
-        await u.checkNow()
+        await u.launchCheck()
         XCTAssertEqual(u.phase, .failed(UpdateError.checksumMismatch.errorDescription!))
     }
 

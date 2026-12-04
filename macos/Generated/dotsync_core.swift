@@ -656,6 +656,19 @@ public protocol DotsyncProtocol: AnyObject, Sendable {
     func setToolEnabled(name: String, enabledFlag: Bool) throws 
     
     /**
+     * Switches tool `name` on this Mac to config profile `profile`, which
+     * may be new. `source` says where its files come from: `Synced` uses the
+     * profile as it is in the store (it must exist), `Local` copies this
+     * Mac's current files into it, and `Clone` copies another profile. For
+     * `Local` and `Clone`, files the profile already had are kept as
+     * `*.dotsync-bak-<ts>` in the store. Copy-strategy edits are saved to the
+     * old profile first. When the tool is enabled here its live paths are
+     * then pointed at the profile; otherwise the choice is only recorded and
+     * setting the tool up uses it. The profile choice is per Mac.
+     */
+    func setToolProfile(name: String, profile: String, source: ProfileSource) throws  -> [LinkReport]
+    
+    /**
      * Current settings.
      */
     func settings() throws  -> Settings
@@ -741,6 +754,11 @@ public protocol DotsyncProtocol: AnyObject, Sendable {
      * The editable draft of an existing tool (prefills the edit wizard).
      */
     func toolDraft(name: String) throws  -> ToolDraft
+    
+    /**
+     * Config profiles of tool `name` in the store, "default" first.
+     */
+    func toolProfiles(name: String) throws  -> [String]
     
     /**
      * Every template tool with install and per-entry link status.
@@ -1129,6 +1147,27 @@ open func setToolEnabled(name: String, enabledFlag: Bool)throws   {try rustCallW
 }
     
     /**
+     * Switches tool `name` on this Mac to config profile `profile`, which
+     * may be new. `source` says where its files come from: `Synced` uses the
+     * profile as it is in the store (it must exist), `Local` copies this
+     * Mac's current files into it, and `Clone` copies another profile. For
+     * `Local` and `Clone`, files the profile already had are kept as
+     * `*.dotsync-bak-<ts>` in the store. Copy-strategy edits are saved to the
+     * old profile first. When the tool is enabled here its live paths are
+     * then pointed at the profile; otherwise the choice is only recorded and
+     * setting the tool up uses it. The profile choice is per Mac.
+     */
+open func setToolProfile(name: String, profile: String, source: ProfileSource)throws  -> [LinkReport]  {
+    return try  FfiConverterSequenceTypeLinkReport.lift(try rustCallWithError(FfiConverterTypeDotsyncError_lift) {
+    uniffi_dotsync_core_fn_method_dotsync_set_tool_profile(self.uniffiClonePointer(),
+        FfiConverterString.lower(name),
+        FfiConverterString.lower(profile),
+        FfiConverterTypeProfileSource_lower(source),$0
+    )
+})
+}
+    
+    /**
      * Current settings.
      */
 open func settings()throws  -> Settings  {
@@ -1291,6 +1330,17 @@ open func testTarget(id: String)throws   {try rustCallWithError(FfiConverterType
 open func toolDraft(name: String)throws  -> ToolDraft  {
     return try  FfiConverterTypeToolDraft_lift(try rustCallWithError(FfiConverterTypeDotsyncError_lift) {
     uniffi_dotsync_core_fn_method_dotsync_tool_draft(self.uniffiClonePointer(),
+        FfiConverterString.lower(name),$0
+    )
+})
+}
+    
+    /**
+     * Config profiles of tool `name` in the store, "default" first.
+     */
+open func toolProfiles(name: String)throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeDotsyncError_lift) {
+    uniffi_dotsync_core_fn_method_dotsync_tool_profiles(self.uniffiClonePointer(),
         FfiConverterString.lower(name),$0
     )
 })
@@ -3970,6 +4020,30 @@ public struct ToolInfo {
      * Whether the template has a `[setup]` script.
      */
     public var hasSetup: Bool
+    /**
+     * Config profile this Mac uses for the tool ("default" unless switched).
+     */
+    public var profile: String
+    /**
+     * Every config profile in the store, "default" first.
+     */
+    public var profiles: [String]
+    /**
+     * Newest change to the active profile's files, Unix seconds (0 = none known).
+     */
+    public var lastChangedUnix: Int64
+    /**
+     * Machine that made that change; empty when unknown.
+     */
+    public var lastChangedBy: String
+    /**
+     * True when that change was made on this Mac.
+     */
+    public var lastChangedHere: Bool
+    /**
+     * Latest time the active profile's files were synced with a target, Unix seconds (0 = never).
+     */
+    public var lastSyncedUnix: Int64
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -4004,7 +4078,25 @@ public struct ToolInfo {
          */entries: [EntryInfo], 
         /**
          * Whether the template has a `[setup]` script.
-         */hasSetup: Bool) {
+         */hasSetup: Bool, 
+        /**
+         * Config profile this Mac uses for the tool ("default" unless switched).
+         */profile: String = "", 
+        /**
+         * Every config profile in the store, "default" first.
+         */profiles: [String] = [], 
+        /**
+         * Newest change to the active profile's files, Unix seconds (0 = none known).
+         */lastChangedUnix: Int64 = Int64(0), 
+        /**
+         * Machine that made that change; empty when unknown.
+         */lastChangedBy: String = "", 
+        /**
+         * True when that change was made on this Mac.
+         */lastChangedHere: Bool = false, 
+        /**
+         * Latest time the active profile's files were synced with a target, Unix seconds (0 = never).
+         */lastSyncedUnix: Int64 = Int64(0)) {
         self.name = name
         self.description = description
         self.category = category
@@ -4015,6 +4107,12 @@ public struct ToolInfo {
         self.installMethod = installMethod
         self.entries = entries
         self.hasSetup = hasSetup
+        self.profile = profile
+        self.profiles = profiles
+        self.lastChangedUnix = lastChangedUnix
+        self.lastChangedBy = lastChangedBy
+        self.lastChangedHere = lastChangedHere
+        self.lastSyncedUnix = lastSyncedUnix
     }
 }
 
@@ -4055,6 +4153,24 @@ extension ToolInfo: Equatable, Hashable {
         if lhs.hasSetup != rhs.hasSetup {
             return false
         }
+        if lhs.profile != rhs.profile {
+            return false
+        }
+        if lhs.profiles != rhs.profiles {
+            return false
+        }
+        if lhs.lastChangedUnix != rhs.lastChangedUnix {
+            return false
+        }
+        if lhs.lastChangedBy != rhs.lastChangedBy {
+            return false
+        }
+        if lhs.lastChangedHere != rhs.lastChangedHere {
+            return false
+        }
+        if lhs.lastSyncedUnix != rhs.lastSyncedUnix {
+            return false
+        }
         return true
     }
 
@@ -4069,6 +4185,12 @@ extension ToolInfo: Equatable, Hashable {
         hasher.combine(installMethod)
         hasher.combine(entries)
         hasher.combine(hasSetup)
+        hasher.combine(profile)
+        hasher.combine(profiles)
+        hasher.combine(lastChangedUnix)
+        hasher.combine(lastChangedBy)
+        hasher.combine(lastChangedHere)
+        hasher.combine(lastSyncedUnix)
     }
 }
 
@@ -4090,7 +4212,13 @@ public struct FfiConverterTypeToolInfo: FfiConverterRustBuffer {
                 installed: FfiConverterBool.read(from: &buf), 
                 installMethod: FfiConverterString.read(from: &buf), 
                 entries: FfiConverterSequenceTypeEntryInfo.read(from: &buf), 
-                hasSetup: FfiConverterBool.read(from: &buf)
+                hasSetup: FfiConverterBool.read(from: &buf), 
+                profile: FfiConverterString.read(from: &buf), 
+                profiles: FfiConverterSequenceString.read(from: &buf), 
+                lastChangedUnix: FfiConverterInt64.read(from: &buf), 
+                lastChangedBy: FfiConverterString.read(from: &buf), 
+                lastChangedHere: FfiConverterBool.read(from: &buf), 
+                lastSyncedUnix: FfiConverterInt64.read(from: &buf)
         )
     }
 
@@ -4105,6 +4233,12 @@ public struct FfiConverterTypeToolInfo: FfiConverterRustBuffer {
         FfiConverterString.write(value.installMethod, into: &buf)
         FfiConverterSequenceTypeEntryInfo.write(value.entries, into: &buf)
         FfiConverterBool.write(value.hasSetup, into: &buf)
+        FfiConverterString.write(value.profile, into: &buf)
+        FfiConverterSequenceString.write(value.profiles, into: &buf)
+        FfiConverterInt64.write(value.lastChangedUnix, into: &buf)
+        FfiConverterString.write(value.lastChangedBy, into: &buf)
+        FfiConverterBool.write(value.lastChangedHere, into: &buf)
+        FfiConverterInt64.write(value.lastSyncedUnix, into: &buf)
     }
 }
 
@@ -4982,6 +5116,101 @@ extension LogLevel: Equatable, Hashable {}
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * Where a new or replaced config profile gets its files.
+ */
+
+public enum ProfileSource {
+    
+    /**
+     * Use the profile's synced files as they are (it must already exist).
+     */
+    case synced
+    /**
+     * Copy what this Mac has at the live paths now.
+     */
+    case local
+    /**
+     * Copy the files of another profile of the same tool.
+     */
+    case clone(
+        /**
+         * Profile to copy.
+         */from: String
+    )
+}
+
+
+#if compiler(>=6)
+extension ProfileSource: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProfileSource: FfiConverterRustBuffer {
+    typealias SwiftType = ProfileSource
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProfileSource {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .synced
+        
+        case 2: return .local
+        
+        case 3: return .clone(from: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ProfileSource, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .synced:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .local:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .clone(from):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(from, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProfileSource_lift(_ buf: RustBuffer) throws -> ProfileSource {
+    return try FfiConverterTypeProfileSource.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProfileSource_lower(_ value: ProfileSource) -> RustBuffer {
+    return FfiConverterTypeProfileSource.lower(value)
+}
+
+
+extension ProfileSource: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * How to resolve a conflict.
  */
 
@@ -5677,6 +5906,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_dotsync_core_checksum_method_dotsync_set_tool_enabled() != 28302) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_dotsync_core_checksum_method_dotsync_set_tool_profile() != 54785) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_dotsync_core_checksum_method_dotsync_settings() != 35763) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -5720,6 +5952,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_dotsync_core_checksum_method_dotsync_tool_draft() != 46092) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_dotsync_core_checksum_method_dotsync_tool_profiles() != 33235) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_dotsync_core_checksum_method_dotsync_tools() != 45465) {

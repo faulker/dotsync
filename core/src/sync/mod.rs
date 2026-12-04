@@ -19,7 +19,7 @@ mod tests;
 pub use crate::log::{LogEvent, LogLevel};
 pub use decide::{decide, Action};
 pub use engine::{PreSyncHook, SyncEngine};
-pub use state::{BaseState, StateDb};
+pub use state::{BaseState, ChangeRecord, FolderActivity, StateDb};
 pub use watch::{start_watching, WatchHandle, WatchOptions};
 
 /// A file whose local and remote versions both changed since the last sync.

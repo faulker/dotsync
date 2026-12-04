@@ -68,6 +68,7 @@ final class MockCoreClient: CoreClient, @unchecked Sendable {
     private(set) var testedTargets: [String] = []
     private(set) var lastLogLevel: LogLevel?
     private(set) var resolutions: [(targetId: String, path: String, resolution: Resolution)] = []
+    private(set) var profileCalls: [(name: String, profile: String, source: ProfileSource)] = []
 
     /// Returns the canned status or throws.
     func status() throws -> EngineStatus { try statusResult.get() }
@@ -104,6 +105,15 @@ final class MockCoreClient: CoreClient, @unchecked Sendable {
     func runSetupScript(name: String) throws -> LinkReport {
         setupScriptCalls.append(name)
         return LinkReport(tool: name, live: "", action: "setup_script", detail: "")
+    }
+    /// Records the call and makes `profile` the tool's active (and listed) profile.
+    func setToolProfile(name: String, profile: String, source: ProfileSource) throws -> [LinkReport] {
+        profileCalls.append((name, profile, source))
+        if let index = toolsResult.firstIndex(where: { $0.name == name }) {
+            toolsResult[index].profile = profile
+            if !toolsResult[index].profiles.contains(profile) { toolsResult[index].profiles.append(profile) }
+        }
+        return []
     }
     /// Counts calls and returns the canned result.
     func checkUpdates() throws -> [UpdateInfo] {

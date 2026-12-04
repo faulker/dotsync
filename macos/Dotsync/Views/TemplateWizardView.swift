@@ -149,24 +149,12 @@ struct TemplateWizardView: View {
         }
     }
 
-    /// Category text field with a menu of categories other tools already use.
+    /// Category dropdown: pick a category other tools already use, or type a new one.
     private var categoryField: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ShadcnField(label: "Category (optional)", text: bind(\.category), theme: theme,
-                        help: "Groups tools in the menu bar and Settings, like Editors or Shell.",
-                        placeholder: "Uncategorized")
-            if !wizard.knownCategories.isEmpty {
-                Menu("Use an existing category") {
-                    ForEach(wizard.knownCategories, id: \.self) { name in
-                        Button(name) { wizard.category = name }
-                    }
-                }
-                .menuStyle(.button)
-                .buttonStyle(.borderless)
-                .fixedSize()
-                .font(.system(size: 12))
-            }
-        }
+        ShadcnComboField(label: "Category (optional)", text: bind(\.category),
+                         options: wizard.knownCategories, theme: theme,
+                         help: "Groups tools in the menu bar and Settings, like Editors or Shell. Pick one from the list or type a new name to add it.",
+                         placeholder: "Uncategorized")
     }
 
     /// One selectable discovered app row.

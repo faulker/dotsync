@@ -3,7 +3,7 @@
 
 use clap::{Parser, Subcommand, ValueEnum};
 use dotsync_core::sync::{EngineState, LogLevel, Resolution};
-use dotsync_core::{Dotsync, DotsyncError};
+use dotsync_core::{Dotsync, DotsyncError, ProfileSource};
 use std::process::ExitCode;
 
 /// dotsync: keep dotfiles and app settings in sync across Macs.
@@ -113,6 +113,19 @@ enum Command {
         /// Where this Mac's config differs from the synced one, use the synced one.
         #[arg(long)]
         use_synced: bool,
+    },
+    /// List a tool's config profiles, or switch this Mac to one.
+    Profile {
+        /// Tool name.
+        tool: String,
+        /// Profile to use (omit to list the profiles).
+        profile: Option<String>,
+        /// Create or replace the profile from this Mac's current files.
+        #[arg(long, conflicts_with = "from")]
+        local: bool,
+        /// Create or replace the profile as a copy of another profile.
+        #[arg(long, value_name = "PROFILE")]
+        from: Option<String>,
     },
     /// Run a tool's setup script now (again, if it already ran on this Mac).
     RunSetup {
@@ -235,6 +248,9 @@ fn run_status(ds: &Dotsync) -> Result<bool, DotsyncError> {
         if !t.category.is_empty() {
             state.push_str(&format!(" [{}]", t.category));
         }
+        if t.profiles.len() > 1 {
+            state.push_str(&format!(" [profile: {}]", t.profile));
+        }
         println!("{} ({}, {}){state}", t.name, t.install_method, if t.installed { "installed" } else { "not installed" });
         for e in t.entries {
             println!("  {} [{}] {}", e.live, e.strategy, e.status);
@@ -320,6 +336,21 @@ fn run(ds: &Dotsync, command: Command) -> Result<bool, DotsyncError> {
                 return Ok(false);
             }
             Ok(!print_links(&ds.setup_tool(tool, keep_local)?))
+        }
+        Command::Profile { tool, profile, local, from } => {
+            let Some(profile) = profile else {
+                let active = ds.tools()?.into_iter().find(|t| t.name == tool).map(|t| t.profile).unwrap_or_default();
+                for p in ds.tool_profiles(tool)? {
+                    println!("{} {p}", if p == active { "*" } else { " " });
+                }
+                return Ok(true);
+            };
+            let source = match (local, from) {
+                (true, _) => ProfileSource::Local,
+                (_, Some(from)) => ProfileSource::Clone { from },
+                _ => ProfileSource::Synced,
+            };
+            Ok(!print_links(&ds.set_tool_profile(tool, profile, source)?))
         }
         Command::RunSetup { tool } => Ok(!print_links(&[ds.run_setup_script(tool)?])),
         Command::Update { tool, check } => run_update(ds, tool, check),

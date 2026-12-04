@@ -417,6 +417,11 @@ RustBuffer uniffi_dotsync_core_fn_method_dotsync_save_template(void*_Nonnull ptr
 void uniffi_dotsync_core_fn_method_dotsync_set_tool_enabled(void*_Nonnull ptr, RustBuffer name, int8_t enabled_flag, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_SET_TOOL_PROFILE
+#define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_SET_TOOL_PROFILE
+RustBuffer uniffi_dotsync_core_fn_method_dotsync_set_tool_profile(void*_Nonnull ptr, RustBuffer name, RustBuffer profile, RustBuffer source, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_SETTINGS
 #define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_SETTINGS
 RustBuffer uniffi_dotsync_core_fn_method_dotsync_settings(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
@@ -490,6 +495,11 @@ void uniffi_dotsync_core_fn_method_dotsync_test_target(void*_Nonnull ptr, RustBu
 #ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_TOOL_DRAFT
 #define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_TOOL_DRAFT
 RustBuffer uniffi_dotsync_core_fn_method_dotsync_tool_draft(void*_Nonnull ptr, RustBuffer name, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_TOOL_PROFILES
+#define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_TOOL_PROFILES
+RustBuffer uniffi_dotsync_core_fn_method_dotsync_tool_profiles(void*_Nonnull ptr, RustBuffer name, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_FN_METHOD_DOTSYNC_TOOLS
@@ -975,6 +985,12 @@ uint16_t uniffi_dotsync_core_checksum_method_dotsync_set_tool_enabled(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_SET_TOOL_PROFILE
+#define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_SET_TOOL_PROFILE
+uint16_t uniffi_dotsync_core_checksum_method_dotsync_set_tool_profile(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_SETTINGS
 #define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_SETTINGS
 uint16_t uniffi_dotsync_core_checksum_method_dotsync_settings(void
@@ -1062,6 +1078,12 @@ uint16_t uniffi_dotsync_core_checksum_method_dotsync_test_target(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_TOOL_DRAFT
 #define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_TOOL_DRAFT
 uint16_t uniffi_dotsync_core_checksum_method_dotsync_tool_draft(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_TOOL_PROFILES
+#define UNIFFI_FFIDEF_UNIFFI_DOTSYNC_CORE_CHECKSUM_METHOD_DOTSYNC_TOOL_PROFILES
+uint16_t uniffi_dotsync_core_checksum_method_dotsync_tool_profiles(void
     
 );
 #endif

@@ -2,6 +2,7 @@
 
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Top-level `config.toml`.
@@ -16,6 +17,10 @@ pub struct Config {
     /// Template names the user has enabled.
     #[serde(default)]
     pub enabled_tools: Vec<String>,
+    /// Config profile this Mac uses per tool (tool name to profile name).
+    /// Tools not listed use the default profile. Per Mac, never synced.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_profiles: BTreeMap<String, String>,
     /// Sync timing.
     #[serde(default)]
     pub sync: SyncConfig,
@@ -95,6 +100,7 @@ impl Config {
             version: CONFIG_VERSION,
             machine_name,
             enabled_tools: vec![],
+            tool_profiles: BTreeMap::new(),
             sync: SyncConfig::default(),
             targets: vec![],
         }
@@ -162,6 +168,7 @@ mod tests {
         let path = dir.path().join("sub/config.toml");
         let mut cfg = Config::new("test-box".into());
         cfg.enabled_tools = vec!["zsh".into()];
+        cfg.tool_profiles.insert("zsh".into(), "work".into());
         cfg.targets = vec![
             TargetConfig::S3 {
                 id: "b".into(),

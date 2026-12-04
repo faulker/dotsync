@@ -82,6 +82,8 @@ protocol CoreClient: AnyObject, Sendable {
     func setupTool(name: String, keepLocal: Bool) throws -> [LinkReport]
     /// Runs a tool's setup script now (again, if it already ran) and records it.
     func runSetupScript(name: String) throws -> LinkReport
+    /// Switches a tool on this Mac to a config profile, creating it from `source` when needed.
+    func setToolProfile(name: String, profile: String, source: ProfileSource) throws -> [LinkReport]
     /// Looks for newer GitHub releases of tools installed from one (hits the network).
     func checkUpdates() throws -> [UpdateInfo]
     /// Installs the latest GitHub release of a tool.
@@ -205,6 +207,10 @@ final class LiveCoreClient: CoreClient, @unchecked Sendable {
     /// Forwards to the core.
     func runSetupScript(name: String) throws -> LinkReport { try core.runSetupScript(name: name) }
     /// Forwards to the core.
+    func setToolProfile(name: String, profile: String, source: ProfileSource) throws -> [LinkReport] {
+        try core.setToolProfile(name: name, profile: profile, source: source)
+    }
+    /// Forwards to the core.
     func checkUpdates() throws -> [UpdateInfo] { try core.checkUpdates() }
     /// Forwards to the core.
     func updateTool(name: String) throws -> InstallReport { try core.updateTool(name: name) }
@@ -305,6 +311,7 @@ final class FailedCoreClient: CoreClient, @unchecked Sendable {
     func setupTool(name: String, keepLocal: Bool) throws -> [LinkReport] { throw error }
     /// Always throws.
     func runSetupScript(name: String) throws -> LinkReport { throw error }
+    func setToolProfile(name: String, profile: String, source: ProfileSource) throws -> [LinkReport] { throw error }
     /// Always throws.
     func checkUpdates() throws -> [UpdateInfo] { throw error }
     /// Always throws.

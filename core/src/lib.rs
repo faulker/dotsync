@@ -20,7 +20,7 @@ pub mod target;
 pub mod template;
 pub mod wizard;
 
-pub use app::{Dotsync, DotsyncError};
+pub use app::{Dotsync, DotsyncError, ProfileSource};
 pub use config::{Config, SyncConfig, TargetConfig};
 pub use paths::{expand_tilde, Paths};
 

@@ -480,13 +480,23 @@ impl SyncEngine {
     fn upload(&self, target: &dyn Target, key: &str, path: &Path) -> Result<ManifestEntry> {
         let bytes = fs::read(path).map_err(|e| io_err(path, e))?;
         target.put(key, &bytes)?;
+        let modified = mtime_unix(path);
+        self.note_change(key, modified, &self.machine, path);
         Ok(ManifestEntry {
             hash: hash_bytes(&bytes),
             size: bytes.len() as u64,
-            modified_unix: mtime_unix(path),
+            modified_unix: modified,
             machine: self.machine.clone(),
             deleted: false,
         })
+    }
+
+    /// Records who last changed `key` and when, for the tool's "last changed"
+    /// line. Best effort: a failure here never fails the sync.
+    fn note_change(&self, key: &str, changed_at: i64, machine: &str, path: &Path) {
+        if let Ok(db) = self.db() {
+            let _ = db.record_change(key, changed_at, machine, mtime_unix(path));
+        }
     }
 
     /// Fetches `key` and verifies it against the manifest entry.
@@ -519,7 +529,9 @@ impl SyncEngine {
             return Err(Error::Sync(format!("{key} changed locally during sync; will retry")));
         }
         self.record_own_write(key, Some(remote.hash.clone()));
-        write_atomic(path, &bytes)
+        write_atomic(path, &bytes)?;
+        self.note_change(key, remote.modified_unix, &remote.machine, path);
+        Ok(())
     }
 
     /// Deletes a store file, refusing if it changed since it was scanned.
@@ -620,6 +632,7 @@ impl SyncEngine {
         let base = match (effective, &local_bytes, &remote) {
             (Resolution::KeepLocal, Some(bytes), _) => {
                 target.put(path, bytes)?;
+                self.note_change(path, mtime_unix(&file), &self.machine, &file);
                 let entry = ManifestEntry {
                     hash: hash_bytes(bytes),
                     size: bytes.len() as u64,
