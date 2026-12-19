@@ -93,11 +93,28 @@ Scripts in `script`, `multi_step`, `download` and `[setup]` get these environmen
 
 These win over an `env` entry with the same name.
 
+### Config profiles
+
+One tool can keep several synced versions of its config, called profiles. Use them when you install the same apps everywhere but want, say, a work config on your work laptop and a personal one at home. The install, checks and live paths stay the same; only the config files differ.
+
+- The `default` profile lives in `store/<store_folder>/`, as before. Any other profile lives next to it in `store/<store_folder>@<profile>/`, so every profile syncs to every Mac.
+- Each Mac picks a profile per tool, saved in its own `config.toml` (`tool_profiles`). Switching relinks the live paths to that profile's copy. Copy-strategy files are saved to the profile you leave first.
+- Pick one from **Profile** on the tool in Settings > Tools. **New profile...** starts a profile from this Mac's current config files or as a copy of another profile, then switches to it. If the name is already taken, its old files are kept as `*.dotsync-bak-<timestamp>` in the store.
+- Setting up a tool that already has several profiles asks which one this Mac should use first, then carries on as usual (including the "Use synced config" or "Keep this Mac's config" choice).
+- Profile names use lowercase letters, digits, `-` and `_`. Tool names and store folders can't contain `@`.
+
+```bash
+dotsync profile zed                 # list profiles; * marks this Mac's
+dotsync profile zed work --local    # new (or replaced) profile from this Mac's files
+dotsync profile zed spare --from work
+dotsync profile zed default         # switch to an existing profile
+```
+
 ### Separate setups for the same app
 
-`store_folder` lets two templates manage the same live path with separate synced copies. For example, `zed-work` (`store_folder = "zed-work"`) and `zed-personal` (`store_folder = "zed-personal"`) can both point at `~/.config/zed/settings.json`. Turn on `zed-work` on your work Mac and `zed-personal` on your personal Mac. Both folders sync to every Mac, but each Mac only links the one it has enabled. dotsync refuses to enable two tools that share a live path on the same Mac, and a new tool that would clash is saved switched off. The wizard has an optional "Store folder" field for this.
+Config profiles (above) are usually simpler. `store_folder` also lets two templates manage the same live path with separate synced copies. For example, `zed-work` (`store_folder = "zed-work"`) and `zed-personal` (`store_folder = "zed-personal"`) can both point at `~/.config/zed/settings.json`. Turn on `zed-work` on your work Mac and `zed-personal` on your personal Mac. Both folders sync to every Mac, but each Mac only links the one it has enabled. dotsync refuses to enable two tools that share a live path on the same Mac, and a new tool that would clash is saved switched off. The wizard has an optional "Store folder" field for this.
 
-You can also add a tool from Settings > Tools, using the "Add tool..." button that opens a wizard. Pick an app from /Applications, ~/Applications, or your Homebrew casks and formulae (or type one in), and the pick fills in the name, install method, and installed check. Then set the install method and check, tick any suggested config paths that exist on this Mac or add your own, and choose link or copy for each (preference plists default to copy). Save stays disabled until the exact TOML validates, and saving writes `<name>.toml` to the templates folder, enables the tool, and never overwrites an existing template. After saving, "Adopt now" shows a dry run first and only moves the live files into the store once you confirm. If the tool has no config files (or the dry run finds nothing to move), you just get a Finish button. The wizard doesn't set `import_from`, so add that by hand if you need it.
+You can also add a tool from Settings > Tools, using the "Add tool..." button that opens a wizard. Pick an app from /Applications, ~/Applications, or your Homebrew casks and formulae (or type one in), and the pick fills in the name, install method, and installed check. Category is a dropdown of the categories your tools already use, and you can type a new one into it. Then set the install method and check, tick any suggested config paths that exist on this Mac or add your own, and choose link or copy for each (preference plists default to copy). Save stays disabled until the exact TOML validates, and saving writes `<name>.toml` to the templates folder, enables the tool, and never overwrites an existing template. After saving, "Adopt now" shows a dry run first and only moves the live files into the store once you confirm. If the tool has no config files (or the dry run finds nothing to move), you just get a Finish button. The wizard doesn't set `import_from`, so add that by hand if you need it.
 
 Each tool in Settings > Tools also has **Edit**, **Duplicate** and **Delete**. Duplicate opens the wizard filled in from that tool as a new one named `<name>-copy`, with a blank store folder so the copy keeps its own synced files. Edit opens the same wizard filled in from the current template, and saving rewrites it as `<name>.toml` (any comments in the old file are lost, but `import_from` values are kept). If you remove a path that was linked, dotsync turns that symlink back into a real file first. Changing a tool's store folder (or renaming a tool that has none) moves the old folder to the new one and relinks its files on this Mac. Your other Macs get the new template through sync, but you need to use "Use synced" there (`dotsync link` on the CLI) to repoint their symlinks. Delete removes only the template, which also syncs to every Mac. Live files, symlinks, and the `store/<name>/` data are left alone.
 

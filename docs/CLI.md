@@ -15,6 +15,7 @@ dotsync adopt TOOL [--force] [--dry-run]
 dotsync unlink [--dry-run] [TOOL]
 dotsync import FOLDER [--dry-run]
 dotsync setup TOOL [--keep-local|--use-synced]
+dotsync profile TOOL [PROFILE] [--local | --from PROFILE]
 dotsync run-setup TOOL
 dotsync update [--check] [TOOL]
 dotsync status

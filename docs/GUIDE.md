@@ -8,7 +8,7 @@ Everyday use of the dotsync menu bar app, sync targets, and multiple Macs.
 
 1. Install dotsync and add the same sync target (Settings > Sync Targets, or `dotsync target add ...`).
 2. Sync. The tools from your other Mac show up under **Available** in the menu bar, switched off. Nothing is installed or changed yet.
-3. Click **Set up** on each tool you want. You review the template first (see Template approval), then dotsync installs the app and puts the synced config in place.
+3. Click **Set up** on each tool you want. You review the template first (see [Template approval](TEMPLATES.md#template-approval)), then dotsync installs the app and puts the synced config in place.
 4. If the app was already installed here and its config differs from the synced one, dotsync asks which to keep: **Use synced config** or **Keep this Mac's config**. The one you don't keep is backed up as `*.dotsync-bak-<timestamp>`. A config created by the install itself is a fresh default, so the synced one always wins there.
 
 CLI equivalent:
@@ -24,7 +24,7 @@ dotsync setup zed --use-synced # or --keep-local
 
 1. Copy `templates/ghostty.toml` to a new name.
 2. Set `name`, the install method, a check, and each live path.
-3. Put the file in `~/Library/Application Support/dotsync/store/_templates/` (Settings, Tools, Open templates folder), or keep it in the repo's `templates/` and copy it there. A file added by hand needs approving once (see Template approval).
+3. Put the file in `~/Library/Application Support/dotsync/store/_templates/` (Settings, Tools, Open templates folder), or keep it in the repo's `templates/` and copy it there. A file added by hand needs approving once (see [Template approval](TEMPLATES.md#template-approval)).
 4. Click **Set up** on it (or enable it in Settings). The menu bar then shows only the actions that apply: **Install**, **Adopt** (move this Mac's existing config into dotsync), or **Use synced** (replace this Mac's config with the synced copy, backing up the old one; this is `dotsync link` on the CLI). A tool that's fully in place shows no buttons.
 
 ## Menu bar and conflicts
@@ -37,7 +37,7 @@ The Conflicts window groups conflicts by tool. Each file shows this Mac's versio
 
 The menu bar icon follows the engine: a check when idle, the sync arrows while a pass runs, a pause mark when paused, an exclamation circle on error, and a triangle when a file is in conflict.
 
-The popover shows the last sync time, one line per target, Sync now, and Pause or Resume. Each tool is a card with its install and link state and Install, Link, and Adopt. If Homebrew is missing, a banner offers to open Terminal with the official installer. Dotsync does not run that installer itself, because it needs an interactive sudo.
+The popover shows the last sync time, one line per target, Sync now, and Pause or Resume. Each tool is a card with its install and link state and Install, Link, and Adopt. Under it, a line says when the tool's config files last changed and where (for example "Changed 2 hr. ago on this Mac · synced 5 min. ago", or "on studio" when the change came from another Mac), plus the profile when the tool has more than one. Settings > Tools shows the same line. Opening Settings, Logs or Conflicts closes the popover and puts that window in front. If Homebrew is missing, a banner offers to open Terminal with the official installer. Dotsync does not run that installer itself, because it needs an interactive sudo.
 
 Settings has five sections:
 
@@ -45,11 +45,11 @@ Settings has five sections:
 - **Schedule.** How often to check other Macs (default 300 seconds) and how long to wait after a local edit (default 10 seconds).
 - **Tools.** Add, edit, delete, enable or disable a template, open the templates folder, import an existing backup folder.
 - **General.** Machine name, and launch at login.
-- **Updates.** The running version, an "Automatically install updates" toggle (on by default), and Check now.
+- **Updates.** The running version, a "Check for updates automatically" toggle (on by default), and Check now.
 
 ### Auto-update
 
-The app checks [GitHub releases](https://github.com/faulker/dotsync/releases) at launch and once a day while auto-update is on. When it finds a newer release it downloads `Dotsync-vX.Y.Z-macos.zip`, checks it against the release's `checksums-sha256.txt`, confirms the bundle id, version and code signature (and, if the running app is Developer ID signed, the same team), then swaps the app in place and relaunches. With auto-update off, nothing runs on its own; Check now reports a new version and offers an Install button.
+The app checks [GitHub releases](https://github.com/faulker/dotsync/releases) at launch and once a day while automatic checks are on. When it finds a newer release it asks first: **Update now**, **Later** (ask again at the next check), or **Skip this version** (don't ask about that version again; a newer one still asks). Update now downloads `Dotsync-vX.Y.Z-macos.zip`, checks it against the release's `checksums-sha256.txt`, confirms the bundle id, version and code signature (and, if the running app is Developer ID signed, the same team), then swaps the app in place and relaunches. Check now in Settings never installs on its own; it reports a new version (even a skipped one) and offers an Install button. With automatic checks off, nothing runs on its own.
 
 The app has to live in a folder it can write to (such as `/Applications`) and not be running from a Gatekeeper-translocated copy. Debug builds never check on their own, so a dev build is never replaced by a release. Only the app updates itself; update the CLI from the release page.
 
@@ -110,12 +110,15 @@ dotsync target add folder drive "$HOME/My Drive/Backup/dotsync"
 
 There can be one `s3` target and one `folder` target. Adding a second of the same kind fails; edit the existing one instead (in the app, or by re-running `dotsync target add` with the same id). When editing an S3 target in the app, leave the keys blank to keep the ones in the Keychain.
 
-`enabled_tools` lists exactly the tools that are on for this Mac. It is per Mac and never syncs. Configs written by older versions (no `version` key, where an empty list meant "all") are upgraded on launch to list the tools approved on that Mac.
+`enabled_tools` lists exactly the tools that are on for this Mac. It is per Mac and never syncs. So is `tool_profiles`, which maps a tool to the config profile this Mac uses (see [Config profiles](TEMPLATES.md#config-profiles)). Tools not listed use `default`. Configs written by older versions (no `version` key, where an empty list meant "all") are upgraded on launch to list the tools approved on that Mac.
 
 ```toml
 version = 2
 machine_name = "studio"
 enabled_tools = ["zed", "ghostty", "zsh"]
+
+[tool_profiles]
+zed = "work"
 
 [sync]
 poll_interval_secs = 300
